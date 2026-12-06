@@ -25,6 +25,8 @@ minor=HMAC code / 30 s          beacon, posts, logs                   rate-limit
 | [docs/06-test-plan-and-rollout.md](docs/06-test-plan-and-rollout.md) | Device tests 1–10, results template, phases 0–3, out of scope |
 | [docs/07-poc-server-and-dashboard.md](docs/07-poc-server-and-dashboard.md) | **POC:** run the server and dashboard, demo script, real ESP32 + phone setup, status rules, API, limits |
 | [docs/08-deploy.md](docs/08-deploy.md) | **Deploy on a server** with Docker Compose (app + MongoDB, optional HTTPS), first use, backups, troubleshooting |
+| [docs/09-vercel-render.md](docs/09-vercel-render.md) | **Free hosting:** dashboard on Vercel, server on Render, database on MongoDB Atlas, step by step |
+| [render.yaml](render.yaml), [dashboard/vercel.json](dashboard/vercel.json) | Render Blueprint for the server; Vercel config that forwards `/api` to Render |
 | [Dockerfile](Dockerfile), [docker-compose.yml](docker-compose.yml), [.env.example](.env.example) | Server image (API + built dashboard) and the production stack |
 | [docs/test-vectors.json](docs/test-vectors.json) | Shared test vectors for the rotating code. Firmware, app and server must all reproduce them. |
 | [tools/rotating-code/](tools/rotating-code) | Reference implementation of the rotating code (Node), the vector generator, and tests |
@@ -73,6 +75,9 @@ docker compose --profile https up -d --build      # or without --profile https: 
 
 Staff open `PUBLIC_URL` in any browser, phone included. Students type `PUBLIC_URL` as the Server address in the app.
 Details: [docs/08](docs/08-deploy.md).
+
+Free hosting instead (no server of your own): dashboard on Vercel, server on Render, database on MongoDB Atlas.
+Step by step: [docs/09](docs/09-vercel-render.md).
 
 ## Build a release APK
 

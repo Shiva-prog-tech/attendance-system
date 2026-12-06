@@ -40,6 +40,11 @@ export function createApp() {
   if (existsSync(dist)) {
     app.use(express.static(dist, { index: false, maxAge: '1h' }));
     app.get(/^\/(?!api\/).*/, (_req, res) => res.sendFile('index.html', { root: dist, maxAge: 0 }));
+  } else {
+    // API-only deployment (e.g. Render, with the dashboard on Vercel): say what this is instead of "Cannot GET /".
+    app.get('/', (_req, res) =>
+      reply(res, 200, 'IMS Attendance API is running. The staff dashboard is deployed separately.', { health: '/api/health', phoneApi: '/api/v1/beacon' }),
+    );
   }
 
   // Errors: validation and known failures keep the envelope; anything else is a 500 without details.

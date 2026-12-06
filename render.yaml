@@ -1,0 +1,28 @@
+# Render Blueprint: the attendance API (server/) as a web service. The staff dashboard is on Vercel (dashboard/vercel.json).
+# Render → New → Blueprint → pick this repo. It asks for the values marked sync: false. Steps: docs/09-vercel-render.md
+services:
+  - type: web
+    name: shiva-attendance-api        # URL: https://shiva-attendance-api.onrender.com (if Render adds a suffix, update dashboard/vercel.json)
+    runtime: node
+    plan: free
+    region: singapore
+    rootDir: server
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: NODE_ENV
+        value: production
+      - key: DEMO_MODE
+        value: "false"
+      - key: ADMIN_EMAIL
+        value: admin@ims.local
+      - key: ADMIN_PASSWORD          # staff sign-in; your own long password (admin123 is refused)
+        sync: false
+      - key: MONGO_URL               # MongoDB Atlas connection string, ending in /ims_attendance_poc?retryWrites=true&w=majority
+        sync: false
+      - key: PUBLIC_URL              # the Vercel address, e.g. https://attendance-system.vercel.app (fill in after step C)
+        sync: false
