@@ -115,7 +115,7 @@ The APK allows plain `http://` so it can talk to a laptop on the local network; 
 | Rotating code reference + vectors | Done. 5 tests pass. |
 | App: JS/TS (screens, state, permissions, alerts, log export) | Done. 35 unit tests pass. `tsc`, ESLint and `expo-doctor` (20/20) are clean. |
 | App: Android native module (Kotlin, AltBeacon) | Compiles. The release APK runs on the Android 16 emulator: mock sign-in, permissions, and detection starts (AltBeacon foreground service running). Not yet tested with a real beacon. |
-| App: iOS native module (Swift, Core Location) | Written and checked against the Expo Modules API by reading its source. **Never compiled**: that needs a Mac with Xcode. Not run on a device. |
+| App: iOS native module (Swift, Core Location) | Compiles: the Release build on GitHub's macOS runner succeeds (unsigned IPA, iOS 16.4+, on the app-latest release). **Not yet run on an iPhone.** |
 | ESP32 firmware | v0.1.1. 4 host tests pass, including all 10 shared vectors. Flashed and boots on an ESP32-D0WD-V3 board. **Advertising not yet confirmed with a phone.** |
 | POC server (`server/`) | Done. 17 tests pass (vectors, status rules, phone-access parsers, HTTP API against a real MongoDB, live events, staff sign-in limit). Phone login and a live-code check-in tested end to end against the running server. |
 | POC dashboard (`dashboard/`) | Done. Typecheck and build clean. Checked page by page in headless Chromium at desktop and phone sizes, with live simulated arrivals. |
