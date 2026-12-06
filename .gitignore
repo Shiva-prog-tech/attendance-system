@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.env
+*.apk
+*.aab
+.DS_Store
+*.log
+# Android / Gradle build output (the native module is compiled inside app/modules/*)
+app/modules/*/android/build/
+app/modules/*/android/.gradle/
+app/modules/*/android/.cxx/
+local.properties
+# Internal design documents about the company CRM: kept on this computer, not published
+docs/01-analysis.md
+docs/02-architecture.md
+docs/05-server-crm-integration.md

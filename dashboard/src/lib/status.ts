@@ -1,0 +1,30 @@
+import { CircleCheck, CircleX, Clock, Hourglass, Moon, ShieldCheck, type LucideIcon } from 'lucide-react';
+
+import type { Status } from './types';
+
+export interface StatusMeta {
+  label: string;
+  /** one-line meaning, used in tooltips and legends */
+  hint: string;
+  color: string;
+  /** text colour for a label printed inside a fill of this colour */
+  onColor: string;
+  /** soft background for pills */
+  tint: string;
+  icon: LucideIcon;
+}
+
+// Fixed status colours; every use pairs the colour with the icon and the label.
+export const STATUS: Record<Status, StatusMeta> = {
+  present: { label: 'Present', hint: 'Came in on time', color: '#0aac23', onColor: '#ffffff', tint: 'rgb(10 172 35 / 0.10)', icon: CircleCheck },
+  late: { label: 'Late', hint: 'Came in after the on-time cut-off', color: '#fbb315', onColor: '#0b0b0b', tint: 'rgb(251 179 21 / 0.16)', icon: Clock },
+  absent: { label: 'Absent', hint: 'Did not come in', color: '#dc3c3d', onColor: '#ffffff', tint: 'rgb(220 60 61 / 0.10)', icon: CircleX },
+  excused: { label: 'Excused', hint: 'Leave approved by staff', color: '#257de0', onColor: '#ffffff', tint: 'rgb(37 125 224 / 0.10)', icon: ShieldCheck },
+  pending: { label: 'Not arrived yet', hint: 'No check-in yet today', color: '#a8adb5', onColor: '#0b0b0b', tint: 'rgb(168 173 181 / 0.18)', icon: Hourglass },
+  off: { label: 'No class', hint: 'Not a class day for this student', color: '#e7e7e7', onColor: '#666666', tint: 'rgb(231 231 231 / 0.6)', icon: Moon },
+};
+
+/** Order used by every split of the day: arrived first, then the gaps. */
+export const DAY_ORDER: Status[] = ['present', 'late', 'excused', 'absent', 'pending'];
+
+export const isIn = (s: Status) => s === 'present' || s === 'late';

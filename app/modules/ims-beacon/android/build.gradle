@@ -1,0 +1,25 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.imsbeacon'
+version = '0.1.0'
+
+android {
+  namespace "expo.modules.imsbeacon"
+  defaultConfig {
+    versionCode 1
+    versionName "0.1.0"
+    consumerProguardFiles 'proguard-rules.pro'
+  }
+  lintOptions {
+    abortOnError false
+  }
+}
+
+dependencies {
+  // iBeacon monitoring/ranging + foreground-service scanning. Its manifest already declares
+  // BeaconService with foregroundServiceType="location" and FOREGROUND_SERVICE_LOCATION (checked in 2.21.2).
+  implementation "org.altbeacon:android-beacon-library:2.21.2"
+}

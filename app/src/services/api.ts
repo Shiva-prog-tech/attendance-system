@@ -1,0 +1,74 @@
+// Phase 1 test login (docs/05-server-crm-integration.md §3). Check-ins themselves are posted by native code.
+import { isPhoneLocalHost, normalizeBaseUrl, serverOrigin, type Session } from '../lib/session';
+
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+type TestLoginData = { token?: string; tester?: { id?: string; name?: string }; expires_at?: string };
+
+/** Accepts the CRM envelope `{ success, message, data }` or a bare object. */
+export function parseTestLogin(body: unknown, testerId: string, apiBaseUrl: string): Session {
+  const envelope = (body ?? {}) as { data?: TestLoginData; message?: string } & TestLoginData;
+  const data: TestLoginData = envelope.data ?? envelope;
+  if (!data.token) throw new ApiError(envelope.message ?? 'The server did not return a token', 200);
+  return {
+    mode: 'test',
+    userId: data.tester?.id ?? testerId,
+    displayName: data.tester?.name ?? data.tester?.id ?? testerId,
+    apiBaseUrl,
+    token: data.token,
+    expiresAt: data.expires_at ?? null,
+  };
+}
+
+export async function testLogin(apiBaseUrlInput: string, testerId: string, accessCode: string): Promise<Session> {
+  const apiBaseUrl = normalizeBaseUrl(apiBaseUrlInput);
+  if (!apiBaseUrl) throw new ApiError('Enter the server address shown on the dashboard (Settings → Phone access), for example 192.168.1.40', 0);
+  const origin = serverOrigin(apiBaseUrl);
+  if (isPhoneLocalHost(apiBaseUrl)) {
+    throw new ApiError(
+      `"${origin}" means this phone itself, not the laptop. Type the laptop's address shown on the dashboard (Settings → Phone access), for example 192.168.1.40.`,
+      0,
+    );
+  }
+  const unreachable = (why: string) =>
+    new ApiError(
+      `${why} Check that this phone is on the same Wi-Fi as the laptop (not mobile data). Then open http://${origin} in the phone's browser: ` +
+        "if the attendance sign-in page does not appear there either, the laptop is not reachable yet (the dashboard's Settings → Phone access says what to fix).",
+      0,
+    );
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  let response: Response;
+  try {
+    response = await fetch(`${apiBaseUrl}/test-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ tester_id: testerId.trim(), access_code: accessCode }),
+      signal: controller.signal,
+    });
+  } catch {
+    throw unreachable(controller.signal.aborted ? `${origin} did not answer within 15 seconds.` : `Cannot reach ${origin}.`);
+  } finally {
+    clearTimeout(timer);
+  }
+  let body: unknown = null;
+  try {
+    body = await response.json();
+  } catch {
+    // handled below
+  }
+  if (response.status === 401) throw new ApiError('Student ID or access code is wrong', 401);
+  if (response.status === 404 || (response.ok && body === null)) {
+    throw new ApiError(`${origin} answers, but it is not the attendance server. Type the address shown on the dashboard (Settings → Phone access).`, response.status);
+  }
+  if (!response.ok) {
+    const message = (body as { message?: string } | null)?.message;
+    throw new ApiError(message ?? `Server error (HTTP ${response.status})`, response.status);
+  }
+  return parseTestLogin(body, testerId.trim(), apiBaseUrl);
+}

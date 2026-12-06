@@ -1,0 +1,31 @@
+{
+  "name": "ims-attendance-poc-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "POC: beacon check-ins and daily attendance (own MongoDB, not the CRM)",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "seed": "tsx src/seed.ts",
+    "reset": "tsx src/reset.ts",
+    "test": "node --import tsx --test test/*.test.ts",
+    "mongo": "node scripts/mongo.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "mongoose": "^9.13.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3"
+  }
+}

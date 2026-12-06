@@ -1,0 +1,49 @@
+# Deploy on a server: MongoDB + the attendance server (phone API + staff dashboard).
+#   cp .env.example .env        # then set ADMIN_PASSWORD and PUBLIC_URL (and DOMAIN for HTTPS)
+#   docker compose up -d --build                    # http://SERVER_IP:4000
+#   docker compose --profile https up -d --build    # https://DOMAIN with an automatic certificate (Caddy)
+# Full steps: docs/08-deploy.md
+services:
+  mongo:
+    image: mongo:8
+    restart: unless-stopped
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      MONGO_URL: mongodb://mongo:27017/ims_attendance_poc
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@ims.local}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      DEMO_MODE: ${DEMO_MODE:-false}
+    ports:
+      - "${APP_PORT:-4000}:4000"
+
+  # Optional HTTPS in front of the app: needs DOMAIN pointing at this server and ports 80 + 443 open.
+  caddy:
+    image: caddy:2
+    profiles: ["https"]
+    restart: unless-stopped
+    depends_on:
+      - app
+    command: caddy reverse-proxy --from ${DOMAIN:-localhost} --to app:4000
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy-data:/data
+
+volumes:
+  mongo-data:
+  caddy-data:

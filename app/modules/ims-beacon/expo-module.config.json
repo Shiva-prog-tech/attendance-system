@@ -1,0 +1,10 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["ImsBeaconModule"],
+    "appDelegateSubscribers": ["ImsBeaconAppDelegateSubscriber"]
+  },
+  "android": {
+    "modules": ["expo.modules.imsbeacon.ImsBeaconModule"]
+  }
+}
