@@ -22,9 +22,30 @@ export type LiveEvent = CheckinEvent | ChangeEvent;
 const bus = new EventEmitter();
 bus.setMaxListeners(200);
 
+// The last events, numbered, for dashboards that cannot keep a stream open (some proxies and tunnels hold
+// streamed responses back): they fetch GET /events/since?after=<seq> every few seconds instead.
+const KEEP = 200;
+const recent: Array<{ seq: number; event: LiveEvent }> = [];
+let seq = 0;
+
 export const publish = (event: LiveEvent): void => {
+  seq += 1;
+  recent.push({ seq, event });
+  if (recent.length > KEEP) recent.shift();
   bus.emit('event', event);
 };
+
+const boot = Date.now().toString(36);
+
+/** Events after `after` (oldest first) and the number to ask from next time. Start with after = -1. The client sends
+ * back `boot`: after a server restart, or when it is further behind than the kept events, it gets `missed: true` and
+ * should reload what it shows. */
+export function eventsSince(after: number, clientBoot: string): { boot: string; seq: number; events: LiveEvent[]; missed: boolean } {
+  if (after < 0) return { boot, seq, events: [], missed: false };
+  const oldest = recent[0]?.seq ?? seq + 1;
+  const missed = clientBoot !== boot || after > seq || after < oldest - 1;
+  return { boot, seq, events: missed ? [] : recent.filter((r) => r.seq > after).map((r) => r.event), missed };
+}
 
 export function subscribe(listener: (event: LiveEvent) => void): () => void {
   bus.on('event', listener);

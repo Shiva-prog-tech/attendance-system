@@ -4,9 +4,9 @@ import { createApp } from './app.js';
 import { config } from './config.js';
 import { phoneAccess } from './lib/phoneAccess.js';
 
-// A real server must not run with the documented demo password.
-if (config.isProduction && config.adminPassword === 'admin123') {
-  console.error('Refusing to start: set ADMIN_PASSWORD to your own password (NODE_ENV=production). See docs/08-deploy.md.');
+// A real server, or one reachable from the internet (PUBLIC_URL), must not run with the documented demo password.
+if ((config.isProduction || config.publicUrl) && config.adminPassword === 'admin123') {
+  console.error('Refusing to start: set ADMIN_PASSWORD to your own password (in server/.env, or in the host\'s settings). See docs/08-deploy.md.');
   process.exit(1);
 }
 

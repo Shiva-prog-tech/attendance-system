@@ -67,6 +67,45 @@ address is different: change that line in `render.yaml` and push (or Render → 
    `app/app.json` and rebuild (README, "Build a release APK").
 3. Walk past the beacon: the student appears on the dashboard within seconds, on any network (Wi-Fi or mobile data).
 
+## Laptop as the server (no Render, no Atlas)
+
+To test now, without Render or Atlas, the server and database can stay on the laptop: `tools/laptop-server.sh` runs the
+server with the laptop's own MongoDB and makes it reachable through a free **Cloudflare quick tunnel**. Then the script
+points the Vercel dashboard's `/api` at that tunnel. Staff and phones use the same Vercel address as above, on
+any network.
+
+```
+staff browser / phone app ──https──▶ Vercel ── /api/* ──▶ Cloudflare tunnel ──▶ laptop: server (port 4000) ──▶ local MongoDB
+```
+
+Once:
+
+1. Put your own staff password in `server/.env` (one line, `ADMIN_PASSWORD=your-long-password`). The server is about to be
+   reachable from the internet, so it refuses to start with `admin123`.
+2. Sign this computer in to Vercel: `cd dashboard && npx vercel login` (already done if you deployed from here).
+
+Each time:
+
+```bash
+# stop npm run dev first (Ctrl+C in its window): both use port 4000
+bash tools/laptop-server.sh
+```
+
+The first run downloads `cloudflared` (one file, no account) into `~/.local/bin`. The script starts MongoDB and
+the server, opens the tunnel, redeploys Vercel with the tunnel address (`dashboard/vercel.json` itself is not
+changed) and prints **Ready**. Keep the window open and the laptop awake; **Ctrl+C** stops the server and the tunnel.
+
+- The tunnel address is new on every start. The script redeploys Vercel each time (about a minute), so the
+  address staff and phones use never changes.
+- Quick tunnels hold back the dashboard's live stream. The dashboard notices within 5 seconds and asks for new
+  check-ins every 3 seconds instead, so arrivals appear within a few seconds rather than at once.
+- While the script is not running, the Vercel site shows *Cannot reach the attendance server*.
+- Wrong staff passwords: after 10 in 15 minutes, staff sign-in is blocked for the rest of those 15 minutes
+  (or until the server restarts).
+- Back to Render later: `cd dashboard && npx vercel --prod` deploys with `dashboard/vercel.json` again (or push to
+  GitHub, if the Vercel project is connected to it).
+- Logs: `server/.data/laptop-server.log`, `server/.data/tunnel.log`, `server/.data/vercel-deploy.log`.
+
 ## Good to know
 
 - **Free Render servers sleep** after 15 minutes without requests and take about 50 seconds to wake. The first

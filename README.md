@@ -36,6 +36,7 @@ minor=HMAC code / 30 s          beacon, posts, logs                   rate-limit
 | [dashboard/](dashboard) | Staff dashboard: React 19 + Vite + Tailwind 4. Today (live), Students, student page, Reports, Gates, Settings |
 | [tools/provision-beacon.ps1](tools/provision-beacon.ps1) | Windows: set up an ESP32 over USB (room, key, Wi-Fi, time) |
 | [tools/expose-server.ps1](tools/expose-server.ps1) | Windows: let phones on the same Wi-Fi reach the server inside WSL |
+| [tools/laptop-server.sh](tools/laptop-server.sh) | Laptop as the server: local server + MongoDB, reachable through the Vercel address via a Cloudflare tunnel ([09](docs/09-vercel-render.md#laptop-as-the-server-no-render-no-atlas)) |
 
 The internal design documents (01 analysis, 02 architecture, 05 CRM integration) are not in this repository; other
 documents still refer to them by number.
@@ -77,7 +78,8 @@ Staff open `PUBLIC_URL` in any browser, phone included. Students type `PUBLIC_UR
 Details: [docs/08](docs/08-deploy.md).
 
 Free hosting instead (no server of your own): dashboard on Vercel, server on Render, database on MongoDB Atlas.
-Step by step: [docs/09](docs/09-vercel-render.md).
+Step by step: [docs/09](docs/09-vercel-render.md). Or keep the server and database on the laptop and reach it
+through the Vercel address: `bash tools/laptop-server.sh` ([09, "Laptop as the server"](docs/09-vercel-render.md#laptop-as-the-server-no-render-no-atlas)).
 
 ## Build a release APK
 
@@ -103,7 +105,7 @@ The APK allows plain `http://` so it can talk to a laptop on the local network; 
 | App: Android native module (Kotlin, AltBeacon) | Compiles. The release APK runs on the Android 16 emulator: mock sign-in, permissions, and detection starts (AltBeacon foreground service running). Not yet tested with a real beacon. |
 | App: iOS native module (Swift, Core Location) | Written and checked against the Expo Modules API by reading its source. **Never compiled**: that needs a Mac with Xcode. Not run on a device. |
 | ESP32 firmware | v0.1.1. 4 host tests pass, including all 10 shared vectors. Flashed and boots on an ESP32-D0WD-V3 board. **Advertising not yet confirmed with a phone.** |
-| POC server (`server/`) | Done. 15 tests pass (vectors, status rules, phone-access parsers, HTTP API against a real MongoDB). Phone login and a live-code check-in tested end to end against the running server. |
+| POC server (`server/`) | Done. 17 tests pass (vectors, status rules, phone-access parsers, HTTP API against a real MongoDB, live events, staff sign-in limit). Phone login and a live-code check-in tested end to end against the running server. |
 | POC dashboard (`dashboard/`) | Done. Typecheck and build clean. Checked page by page in headless Chromium at desktop and phone sizes, with live simulated arrivals. |
 | App changes for the POC | Student ID wording, Server address accepts `192.168.1.40` or a full URL, clear sign-in errors, allows `http://` on the local network. Typecheck, 39 tests and lint clean. |
 | Server deployment | Dockerfile + Compose (app, MongoDB, optional Caddy HTTPS). Image built and run locally; HTTPS profile not tested (needs a real domain). |

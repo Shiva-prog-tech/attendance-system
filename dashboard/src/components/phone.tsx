@@ -113,7 +113,10 @@ export function PhoneAccessPanel({ access, onRecheck, checking }: { access: Phon
           <Globe className="mt-0.5 size-3.5 shrink-0 text-ink" aria-hidden />
           <span>
             <b className="text-ink">Test from the phone:</b> open <code className="font-mono text-ink">{access.testUrl}</code> in its browser. If this
-            dashboard’s sign-in page appears, the app will connect. If not, check the phone is on the same Wi-Fi, not mobile data.
+            dashboard’s sign-in page appears, the app will connect.{' '}
+            {access.environment === 'public'
+              ? 'If not, check the phone has internet access, and that the server is running.'
+              : 'If not, check the phone is on the same Wi-Fi, not mobile data.'}
           </span>
         </p>
       )}

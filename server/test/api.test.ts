@@ -150,3 +150,37 @@ test('a new gate returns its key once; the gate list never includes keys', async
   assert.ok(!list.includes(created.data.keyHex));
   assert.ok(!list.includes('keyHex'));
 });
+
+test('live events: the stream says hello first, and the same events can be fetched by number', async () => {
+  const login = await post('/api/v1/admin/login', { email: 'staff@test.local', password: 'correct horse' });
+  const cookie = login.headers.get('set-cookie')!.split(';')[0]!;
+  const get = async (path: string) => ((await (await fetch(base + path, { headers: { cookie } })).json()) as { data: any }).data;
+
+  const ac = new AbortController();
+  const stream = await fetch(`${base}/api/v1/admin/events`, { headers: { cookie }, signal: ac.signal });
+  const first = new TextDecoder().decode((await stream.body!.getReader().read()).value);
+  ac.abort();
+  assert.match(first, /event: hello\ndata: \{"type":"hello"\}/);
+
+  const start = await get('/api/v1/admin/events/since?after=-1');
+  assert.deepEqual(start.events, []);
+  assert.equal(start.missed, false);
+  await post('/api/v1/admin/gates', { name: 'Hall C', kind: 'classroom' }, { cookie });
+  const next = await get(`/api/v1/admin/events/since?after=${start.seq}&boot=${start.boot}`);
+  assert.equal(next.seq, start.seq + 1);
+  assert.deepEqual(next.events, [{ type: 'change', what: 'gates' }]);
+  assert.equal(next.missed, false);
+  // Another server run (different boot) or a number ahead of the server's: reload everything.
+  assert.equal((await get(`/api/v1/admin/events/since?after=${next.seq}&boot=other`)).missed, true);
+  assert.equal((await get(`/api/v1/admin/events/since?after=${next.seq + 5}&boot=${start.boot}`)).missed, true);
+  assert.equal((await fetch(`${base}/api/v1/admin/events/since?after=-1`)).status, 401);
+});
+
+// Last: it blocks staff sign-in on this test server.
+test('staff sign-in is blocked after 10 wrong passwords', async () => {
+  const statuses: number[] = [];
+  for (let i = 0; i < 11; i++) statuses.push((await post('/api/v1/admin/login', { email: 'staff@test.local', password: `wrong ${i}` })).status);
+  assert.deepEqual(statuses.slice(0, 10), Array(10).fill(401));
+  assert.equal(statuses[10], 429);
+  assert.equal((await post('/api/v1/admin/login', { email: 'staff@test.local', password: 'correct horse' })).status, 429);
+});

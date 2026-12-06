@@ -60,7 +60,10 @@ export function GetStarted({ setup }: { setup: Setup }) {
       done: access.ready === true || access.environment === 'public',
       icon: Wifi,
       title: access.environment === 'public' ? 'Let phones reach the server' : 'Let phones reach this laptop',
-      done_: `Phones on the same Wi-Fi can reach ${address}.`,
+      done_:
+        access.environment === 'public'
+          ? `Phones on any network (Wi-Fi or mobile data) can reach ${address}.`
+          : `Phones on the same Wi-Fi can reach ${address}.`,
       body:
         access.ready === false ? (
           <>

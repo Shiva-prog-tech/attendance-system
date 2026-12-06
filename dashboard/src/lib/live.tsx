@@ -1,14 +1,23 @@
-// Live updates from the server (Server-Sent Events). Every check-in at a gate arrives here within a second.
+// Live updates from the server. Normally a stream (Server-Sent Events): every check-in at a gate arrives here within
+// a second. Some proxies and tunnels hold a stream back; then the dashboard asks for new events every few seconds.
 import { useQueryClient } from '@tanstack/react-query';
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 
 import { useToast } from '../components/toast';
+import { api, ApiError } from './api';
 import { fmtTime } from './format';
 import { STATUS } from './status';
 import type { CheckinEvent, LiveEvent } from './types';
 
+/** The stream's first message must arrive within this time, or the dashboard switches to asking. */
+const HELLO_TIMEOUT_MS = 5000;
+const POLL_MS = 3000;
+const POLL_HIDDEN_MS = 15000;
+
 interface LiveState {
   connected: boolean;
+  /** 'stream': updates within a second. 'polling': within a few seconds. */
+  mode: 'stream' | 'polling';
   /** studentId -> when they last checked in during this session (for "just arrived" highlights) */
   recent: Record<string, number>;
   /** roomId -> when its beacon last produced a check-in (for the gate pulse) */
@@ -16,7 +25,7 @@ interface LiveState {
   last: CheckinEvent | null;
 }
 
-const LiveContext = createContext<LiveState>({ connected: false, recent: {}, gatePulse: {}, last: null });
+const LiveContext = createContext<LiveState>({ connected: false, mode: 'stream', recent: {}, gatePulse: {}, last: null });
 export const useLive = () => useContext(LiveContext);
 
 const REASONS: Record<string, string> = {
@@ -29,15 +38,15 @@ const REASONS: Record<string, string> = {
 export function LiveProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const toast = useToast();
-  const [state, setState] = useState<LiveState>({ connected: false, recent: {}, gatePulse: {}, last: null });
+  const [state, setState] = useState<LiveState>({ connected: false, mode: 'stream', recent: {}, gatePulse: {}, last: null });
 
   useEffect(() => {
-    const source = new EventSource('/api/v1/admin/events');
-    source.onopen = () => setState((s) => ({ ...s, connected: true }));
-    source.onerror = () => setState((s) => ({ ...s, connected: false })); // the browser retries by itself
+    const setConnected = (connected: boolean) => setState((s) => (s.connected === connected ? s : { ...s, connected }));
+    const reloadAll = () => {
+      for (const key of ['day', 'gates', 'reports', 'student', 'settings', 'setup']) void queryClient.invalidateQueries({ queryKey: [key] });
+    };
 
-    const onCheckin = (msg: MessageEvent<string>) => {
-      const event = JSON.parse(msg.data) as CheckinEvent;
+    const onCheckin = (event: CheckinEvent) => {
       const now = Date.now();
       setState((s) => ({
         ...s,
@@ -65,14 +74,69 @@ export function LiveProvider({ children }: { children: ReactNode }) {
         toast({ tone: 'warning', title: `Check-in refused for ${who}`, description: `${where}: ${REASONS[event.reason] ?? event.reason}` });
       }
     };
-    const onChange = (msg: MessageEvent<string>) => {
-      const event = JSON.parse(msg.data) as LiveEvent;
-      if (event.type !== 'change') return;
-      for (const key of ['day', 'gates', 'reports', 'student', 'settings', 'setup']) void queryClient.invalidateQueries({ queryKey: [key] });
+    const handle = (event: LiveEvent) => {
+      if (event.type === 'checkin') onCheckin(event);
+      else if (event.type === 'change') reloadAll();
     };
-    source.addEventListener('checkin', onCheckin);
-    source.addEventListener('change', onChange);
-    return () => source.close();
+
+    // 1. The stream.
+    let source: EventSource | null = new EventSource('/api/v1/admin/events');
+    let healthy = false; // got "hello" since the last error
+    let watchdog = 0;
+    let pollTimer = 0;
+    let stopped = false;
+    const armWatchdog = () => {
+      window.clearTimeout(watchdog);
+      watchdog = window.setTimeout(() => !healthy && startPolling(), HELLO_TIMEOUT_MS);
+    };
+    source.addEventListener('hello', () => {
+      healthy = true;
+      window.clearTimeout(watchdog);
+      setConnected(true);
+    });
+    source.onerror = () => {
+      // The browser reconnects by itself; if no "hello" follows, switch to asking.
+      if (healthy) armWatchdog();
+      healthy = false;
+      setConnected(false);
+    };
+    source.addEventListener('checkin', (msg: MessageEvent<string>) => handle(JSON.parse(msg.data) as LiveEvent));
+    source.addEventListener('change', (msg: MessageEvent<string>) => handle(JSON.parse(msg.data) as LiveEvent));
+    armWatchdog();
+
+    // 2. Asking every few seconds, when the stream is held back on the way.
+    function startPolling() {
+      if (stopped || !source) return;
+      source.close();
+      source = null;
+      setState((s) => ({ ...s, mode: 'polling' }));
+      let after = -1;
+      let boot = '';
+      const tick = async () => {
+        try {
+          const r = await api.get<{ boot: string; seq: number; events: LiveEvent[]; missed: boolean }>(
+            `/v1/admin/events/since?after=${after}&boot=${encodeURIComponent(boot)}`,
+          );
+          if (r.missed) reloadAll();
+          else r.events.forEach(handle);
+          after = r.seq;
+          boot = r.boot;
+          setConnected(true);
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 401) queryClient.setQueryData(['me'], null);
+          setConnected(false);
+        }
+        if (!stopped) pollTimer = window.setTimeout(tick, document.hidden ? POLL_HIDDEN_MS : POLL_MS);
+      };
+      void tick();
+    }
+
+    return () => {
+      stopped = true;
+      window.clearTimeout(watchdog);
+      window.clearTimeout(pollTimer);
+      source?.close();
+    };
   }, [queryClient, toast]);
 
   return <LiveContext.Provider value={state}>{children}</LiveContext.Provider>;

@@ -10,7 +10,7 @@ import { generateKey, keyFingerprint } from '../lib/rotatingCode.js';
 import { addDays, dateKey, isDateKey, parseHHMM } from '../lib/time.js';
 import { Attendance, Checkin, Gate, Session, Settings, Student } from '../models/index.js';
 import { dayView, rangeReport, studentProfile, toCsv } from '../services/attendance.js';
-import { publish, subscribe } from '../services/events.js';
+import { eventsSince, publish, subscribe } from '../services/events.js';
 import { getSettings } from '../services/settings.js';
 import { simulateArrivals, simulateCheckin } from '../services/simulate.js';
 
@@ -26,12 +26,27 @@ declare module 'express-serve-static-core' {
 // --- auth -------------------------------------------------------------------
 const loginBody = z.object({ email: z.string().trim().min(1).max(120), password: z.string().min(1).max(200) });
 
+// Cap wrong passwords for the one staff login. Counted for the whole server, not per address: behind Vercel or a
+// tunnel every request comes from the same proxy.
+const STAFF_WINDOW_MS = 15 * 60 * 1000;
+const STAFF_MAX_FAILURES = 10;
+let staffFailures = { count: 0, since: 0 };
+
 adminRouter.post(
   '/login',
   asyncHandler(async (req, res) => {
     const body = parse(loginBody, req.body);
+    const now = Date.now();
+    if (now - staffFailures.since >= STAFF_WINDOW_MS) staffFailures = { count: 0, since: now };
+    if (staffFailures.count >= STAFF_MAX_FAILURES) {
+      return reply(res, 429, 'Too many wrong passwords. Wait 15 minutes, or restart the server.');
+    }
     const ok = constantTimeEquals(body.email.toLowerCase(), config.adminEmail) && constantTimeEquals(body.password, config.adminPassword);
-    if (!ok) return reply(res, 401, 'Email or password is wrong');
+    if (!ok) {
+      staffFailures.count += 1;
+      return reply(res, 401, 'Email or password is wrong');
+    }
+    staffFailures = { count: 0, since: now };
     const token = newToken();
     const expiresAt = new Date(Date.now() + config.adminSessionHours * 3600 * 1000);
     await Session.create({ tokenHash: tokenHash(token), kind: 'admin', subject: config.adminEmail, expiresAt });
@@ -97,13 +112,20 @@ adminRouter.post(
 adminRouter.get('/events', (req, res) => {
   res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
   res.flushHeaders();
-  res.write('retry: 3000\n\n');
+  // "hello" tells the dashboard the stream really delivers; if it does not arrive, it fetches /events/since instead.
+  res.write('retry: 3000\n\nevent: hello\ndata: {"type":"hello"}\n\n');
   const unsubscribe = subscribe((event) => res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`));
   const ping = setInterval(() => res.write(': ping\n\n'), 25000);
   req.on('close', () => {
     clearInterval(ping);
     unsubscribe();
   });
+});
+
+// The same events for dashboards whose stream is held back by a proxy: ?after=<seq>&boot=<id>, every few seconds.
+adminRouter.get('/events/since', (req, res) => {
+  const after = Number(req.query.after);
+  reply(res, 200, 'ok', eventsSince(Number.isInteger(after) ? after : -1, String(req.query.boot ?? '')));
 });
 
 // --- day view ----------------------------------------------------------------

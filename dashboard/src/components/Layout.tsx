@@ -27,11 +27,17 @@ export function Logo({ size = 36 }: { size?: number }) {
 }
 
 export function LiveBadge({ compact }: { compact?: boolean }) {
-  const { connected } = useLive();
+  const { connected, mode } = useLive();
   return (
     <span
       className={cx('inline-flex items-center gap-2 rounded-full text-[13px] font-medium', compact ? 'px-2 py-1' : 'px-3 py-1.5', connected ? 'bg-[rgb(10_172_35/0.10)] text-ink' : 'bg-black/[0.05] text-ink-2')}
-      title={connected ? 'Check-ins appear here the moment a student walks through a gate' : 'Reconnecting to the server…'}
+      title={
+        !connected
+          ? 'Reconnecting to the server…'
+          : mode === 'stream'
+            ? 'Check-ins appear here the moment a student walks through a gate'
+            : 'Check-ins appear here within a few seconds of a student walking through a gate'
+      }
     >
       <span className="relative flex size-2">
         {connected && <span className="absolute inline-flex size-full animate-ping-slow rounded-full bg-present" />}
