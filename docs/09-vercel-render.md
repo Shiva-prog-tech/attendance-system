@@ -30,12 +30,14 @@ You need three free accounts. Sign up to Vercel and Render **with GitHub**, so t
 
 ## B. Server: Render
 
-1. Go to <https://dashboard.render.com> → **New → Blueprint** → choose **attendance-system**. Render reads
+1. Open <https://render.com/deploy?repo=https://github.com/Shiva-prog-tech/attendance-system> (or
+   <https://dashboard.render.com> → **New → Blueprint** → choose **attendance-system**). Render reads
    `render.yaml` and shows one web service, **shiva-attendance-api**.
-2. Fill in the values it asks for:
+2. Fill in the two values it asks for:
    - `ADMIN_PASSWORD`: your own long password for the dashboard (`admin123` is refused).
    - `MONGO_URL`: the connection string from A4.
-   - `PUBLIC_URL`: leave it empty for now (step D fills it in).
+
+   `PUBLIC_URL` is already set in `render.yaml` to the Vercel address (`https://attendance-system-ashen-phi.vercel.app`).
 3. **Apply**. The first build takes about 3 minutes. Then open
    `https://shiva-attendance-api.onrender.com/api/health`. It must show `"db":"up"`.
 4. Check the service's address at the top of its Render page. **If it is not exactly
@@ -51,9 +53,10 @@ You need three free accounts. Sign up to Vercel and Render **with GitHub**, so t
 
 ## D. Connect them
 
-On Render → **shiva-attendance-api → Environment** → set `PUBLIC_URL` to the Vercel address from C3, without a
-trailing slash → **Save**. Render restarts the server (about 1 minute). The dashboard's **Settings → Phone access**
-now shows the Vercel address as the one students type.
+`render.yaml` already sets `PUBLIC_URL` to `https://attendance-system-ashen-phi.vercel.app`. Only if your Vercel
+address is different: change that line in `render.yaml` and push (or Render → **shiva-attendance-api → Environment**
+→ `PUBLIC_URL`, without a trailing slash → **Save**; Render restarts the server in about 1 minute). The dashboard's
+**Settings → Phone access** shows this address as the one students type.
 
 ## E. Test with phones
 

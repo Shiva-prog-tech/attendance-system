@@ -24,5 +24,5 @@ services:
         sync: false
       - key: MONGO_URL               # MongoDB Atlas connection string, ending in /ims_attendance_poc?retryWrites=true&w=majority
         sync: false
-      - key: PUBLIC_URL              # the Vercel address, e.g. https://attendance-system.vercel.app (fill in after step C)
-        sync: false
+      - key: PUBLIC_URL              # the Vercel address: what students type in the app. Change it if the Vercel address changes
+        value: https://attendance-system-ashen-phi.vercel.app

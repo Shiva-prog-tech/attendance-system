@@ -7,7 +7,7 @@ import { BrowserRouter, Route, Routes } from 'react-router';
 
 import { Layout } from './components/Layout';
 import { ToastProvider } from './components/toast';
-import { Spinner } from './components/ui';
+import { Button, Spinner } from './components/ui';
 import { api, ApiError } from './lib/api';
 import { LiveProvider } from './lib/live';
 import type { Me } from './lib/types';
@@ -31,6 +31,12 @@ const queryClient: QueryClient = new QueryClient({
   },
 });
 
+/** The dashboard is served by a server on this computer or the local network (not a hosted site). */
+function isLocalSite(): boolean {
+  const h = window.location.hostname;
+  return h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || /^(10|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(h);
+}
+
 function App() {
   const me = useQuery({
     queryKey: ['me'],
@@ -51,7 +57,12 @@ function App() {
     return (
       <div className="mx-auto mt-24 max-w-md px-6 text-center text-sm text-ink-2">
         <p className="text-base font-semibold text-ink">Cannot reach the attendance server</p>
-        <p className="mt-2">Start it with <code className="rounded bg-black/5 px-1.5 py-0.5">npm run dev</code> in the server folder, then reload this page.</p>
+        {isLocalSite() ? (
+          <p className="mt-2">Start it with <code className="rounded bg-black/5 px-1.5 py-0.5">npm run dev</code> in the server folder, then reload this page.</p>
+        ) : (
+          <p className="mt-2">The server did not answer. A free server sleeps when nobody uses it and takes about a minute to wake up: wait a moment, then try again.</p>
+        )}
+        <Button className="mt-4" loading={me.isFetching} onClick={() => void me.refetch()}>Try again</Button>
       </div>
     );
   if (!me.data) return <Login />;
