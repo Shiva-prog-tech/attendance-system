@@ -81,6 +81,18 @@ Free hosting instead (no server of your own): dashboard on Vercel, server on Ren
 Step by step: [docs/09](docs/09-vercel-render.md). Or keep the server and database on the laptop and reach it
 through the Vercel address: `bash tools/laptop-server.sh` ([09, "Laptop as the server"](docs/09-vercel-render.md#laptop-as-the-server-no-render-no-atlas)).
 
+## Download the app
+
+GitHub builds the phone app on every push to `main` that changes `app/` ([workflow](.github/workflows/app-build.yml),
+about 30 minutes) and publishes it on the release page
+[app-latest](https://github.com/Shiva-prog-tech/attendance-system/releases/tag/app-latest):
+
+- **Android:** `ims-attendance-<version>.apk`. Open it on the phone.
+- **iPhone:** `ims-attendance-<version>-ios-unsigned.ipa`. iPhones only install apps signed with an Apple ID, so sign and
+  install it from a Windows PC with Sideloadly and your own Apple ID (steps on the release page). With a free Apple ID
+  it works for 7 days at a time on your own iPhone. For students' iPhones, use TestFlight (Apple Developer Program,
+  US$99/year).
+
 ## Build a release APK
 
 Needs the Android SDK and JDK 17. To pre-fill the server address, set `expo.extra.defaultApiBaseUrl` in

@@ -1,0 +1,147 @@
+# Builds the phone app on GitHub's machines and publishes both files on the "app-latest" release page:
+#   https://github.com/Shiva-prog-tech/attendance-system/releases/tag/app-latest
+# - Android APK: install directly on the phone.
+# - iPhone IPA: built without signing (that needs an Apple account). Install it on your own iPhone from a computer
+#   with a sideloading tool and your Apple ID (steps on the release page and in the README).
+# Runs on every push to main that changes app/, or by hand: Actions → "Phone app build" → Run workflow.
+name: Phone app build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['app/**', '.github/workflows/app-build.yml']
+
+concurrency:
+  group: app-build
+  cancel-in-progress: true
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: npm ci --legacy-peer-deps
+      - name: Generate the Android project
+        run: npx expo prebuild -p android --clean
+        env:
+          CI: 1
+      - name: Build the release APK
+        run: cd android && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a,x86_64 --no-daemon --console=plain
+      - name: Name it by version
+        run: |
+          VERSION=$(node -p "require('./app.json').expo.version")
+          mkdir -p "$RUNNER_TEMP/out"
+          cp android/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/out/ims-attendance-$VERSION.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-android
+          path: ${{ runner.temp }}/out/*.apk
+          retention-days: 30
+
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Use the newest installed Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+      - run: npm ci --legacy-peer-deps
+      - name: Generate the iOS project (and install CocoaPods)
+        run: npx expo prebuild -p ios --clean
+        env:
+          CI: 1
+      - name: Build (Release, unsigned)
+        run: |
+          LOG="$RUNNER_TEMP/xcodebuild.log"
+          if ! xcodebuild -workspace ios/IMSAttendance.xcworkspace -scheme IMSAttendance -configuration Release \
+                 -sdk iphoneos -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/IMSAttendance.xcarchive" \
+                 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" archive > "$LOG" 2>&1; then
+            # Compiler errors as annotations (readable on the run page and through the API) and in the summary.
+            grep -E '^/.+:[0-9]+:[0-9]+: error: ' "$LOG" | sort -u | head -50 | while IFS= read -r line; do
+              file=$(echo "$line" | cut -d: -f1); ln=$(echo "$line" | cut -d: -f2); col=$(echo "$line" | cut -d: -f3)
+              msg=$(echo "$line" | cut -d: -f5- | sed 's/^ //')
+              echo "::error file=${file#$GITHUB_WORKSPACE/},line=$ln,col=$col::$msg"
+            done
+            { echo '## iOS build failed'; echo '```'; grep -E 'error:|\*\* ARCHIVE FAILED' "$LOG" | sort -u | head -80; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            tail -60 "$LOG"
+            exit 1
+          fi
+          grep -E '\*\* ARCHIVE SUCCEEDED' "$LOG"
+      - name: Package the IPA
+        run: |
+          VERSION=$(node -p "require('./app.json').expo.version")
+          mkdir -p "$RUNNER_TEMP/ipa/Payload" "$RUNNER_TEMP/out"
+          cp -R "$RUNNER_TEMP/IMSAttendance.xcarchive/Products/Applications/IMSAttendance.app" "$RUNNER_TEMP/ipa/Payload/"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry "$RUNNER_TEMP/out/ims-attendance-$VERSION-ios-unsigned.ipa" Payload)
+          ls -la "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-ios
+          path: ${{ runner.temp }}/out/*.ipa
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: ios-build-log
+          path: ${{ runner.temp }}/xcodebuild.log
+          retention-days: 7
+
+  release:
+    needs: [android, ios]
+    if: always() && (needs.android.result == 'success' || needs.ios.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: app-*
+          path: dist
+          merge-multiple: true
+      - name: Publish on the app-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          ls -la dist
+          cat > notes.md <<'EOF'
+          Latest build of the IMS Attendance phone app. The server address is filled in already.
+
+          **Android:** download the `.apk` on the phone and open it (allow installing from this source when asked).
+
+          **iPhone:** the `.ipa` is not signed; an iPhone accepts it only after signing with your own Apple ID:
+          1. On a Windows PC: install iTunes and iCloud from apple.com (not the Microsoft Store versions), then Sideloadly (sideloadly.io).
+          2. Connect the iPhone by USB, unlock it and tap Trust.
+          3. Drag the `.ipa` into Sideloadly, type your Apple ID, Start. It asks for your Apple ID password; Sideloadly is a third-party tool, so you may prefer a spare Apple ID.
+          4. On the iPhone: Settings → Privacy & Security → Developer Mode → On (restart), then Settings → General → VPN & Device Management → trust your Apple ID.
+          5. With a free Apple ID the app stops opening after 7 days: install it again the same way. For many iPhones, use TestFlight (needs the Apple Developer Program).
+          EOF
+          gh release view app-latest -R "$REPO" > /dev/null 2>&1 ||
+            gh release create app-latest -R "$REPO" --title "IMS Attendance app: latest build" --prerelease --target "$GITHUB_SHA" --notes-file notes.md
+          gh release edit app-latest -R "$REPO" --notes-file notes.md
+          gh release upload app-latest dist/* -R "$REPO" --clobber
