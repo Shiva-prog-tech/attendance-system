@@ -35,10 +35,14 @@ export async function testLogin(apiBaseUrlInput: string, testerId: string, acces
       0,
     );
   }
+  const hosted = apiBaseUrl.startsWith('https://');
   const unreachable = (why: string) =>
     new ApiError(
-      `${why} Check that this phone is on the same Wi-Fi as the laptop (not mobile data). Then open http://${origin} in the phone's browser: ` +
-        "if the attendance sign-in page does not appear there either, the laptop is not reachable yet (the dashboard's Settings → Phone access says what to fix).",
+      hosted
+        ? `${why} Check that this phone has internet access, then open https://${origin} in the phone's browser: if the attendance sign-in ` +
+            'page does not appear there either, the server is not running right now (ask staff), or it is waking up: try again in a minute.'
+        : `${why} Check that this phone is on the same Wi-Fi as the laptop (not mobile data). Then open http://${origin} in the phone's browser: ` +
+            "if the attendance sign-in page does not appear there either, the laptop is not reachable yet (the dashboard's Settings → Phone access says what to fix).",
       0,
     );
   const controller = new AbortController();
@@ -63,9 +67,12 @@ export async function testLogin(apiBaseUrlInput: string, testerId: string, acces
     // handled below
   }
   if (response.status === 401) throw new ApiError('Student ID or access code is wrong', 401);
-  if (response.status === 404 || (response.ok && body === null)) {
+  // 404/405: a web server answers but has no such API (405 is what a static site such as Vercel says to a POST).
+  if (response.status === 404 || response.status === 405 || (response.ok && body === null)) {
     throw new ApiError(`${origin} answers, but it is not the attendance server. Type the address shown on the dashboard (Settings → Phone access).`, response.status);
   }
+  // 5xx with an error page instead of JSON: a proxy (Vercel, a tunnel) answered, the attendance server behind it did not.
+  if (response.status >= 500 && body === null) throw unreachable(`${origin} answers, but the attendance server behind it is not running.`);
   if (!response.ok) {
     const message = (body as { message?: string } | null)?.message;
     throw new ApiError(message ?? `Server error (HTTP ${response.status})`, response.status);

@@ -3,7 +3,7 @@
     "name": "IMS Attendance",
     "slug": "ims-attendance",
     "scheme": "imsattendance",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -44,7 +44,8 @@
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE",
         "android.permission.SYSTEM_ALERT_WINDOW"
-      ]
+      ],
+      "versionCode": 2
     },
     "plugins": [
       "expo-router",
@@ -70,7 +71,7 @@
     ],
     "extra": {
       "defaultBeaconUuid": "5E14B56C-C1CC-4E39-AD27-7569A20C3348",
-      "defaultApiBaseUrl": "192.168.1.40"
+      "defaultApiBaseUrl": "https://attendance-system-ashen-phi.vercel.app"
     }
   }
 }

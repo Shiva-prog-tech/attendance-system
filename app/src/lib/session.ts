@@ -33,7 +33,9 @@ export const BEACON_API_PATH = '/api/v1/beacon';
 /**
  * Turns what a student types into the beacon API base URL. Accepts the bare address shown on the dashboard
  * ("192.168.1.40"), with a port ("192.168.1.40:4000"), the dashboard's own URL ("http://192.168.1.40:4000/settings")
- * or the full API URL. Without a scheme it means http:// on port 4000, as does http:// to an IP address with no port.
+ * or the full API URL. Without a scheme, a laptop on the local network (an IP address, a one-word name or a .local
+ * name) means http:// on port 4000, as does http:// to an IP address with no port; any other name
+ * ("attendance-system.vercel.app") is a hosted server and means https://.
  * Returns null when it cannot be a server address (empty, or a scheme other than http/https).
  * Parsed by hand: React Native's URL class does not implement hostname/port.
  */
@@ -44,11 +46,12 @@ export function normalizeBaseUrl(value: string): string | null {
   if (scheme && scheme !== 'http' && scheme !== 'https') return null;
   const m = (scheme ? v : `http://${v}`).match(/^(https?):\/\/([a-z0-9.-]+|\[[0-9a-f:.]+\])(?::(\d{1,5}))?(\/[^?#]*)?(?:[?#].*)?$/i);
   if (!m) return null;
-  const protocol = m[1]!.toLowerCase();
   const host = m[2]!.toLowerCase();
   if (!host.replace(/[.\-[\]]/g, '')) return null;
   const isIPv4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
-  const port = m[3] ?? (!scheme || (protocol === 'http' && isIPv4) ? String(DEFAULT_SERVER_PORT) : '');
+  const onLocalNetwork = isIPv4 || host.startsWith('[') || !host.includes('.') || host.endsWith('.local');
+  const protocol = scheme ? m[1]!.toLowerCase() : onLocalNetwork ? 'http' : 'https';
+  const port = m[3] ?? ((!scheme && onLocalNetwork) || (protocol === 'http' && isIPv4) ? String(DEFAULT_SERVER_PORT) : '');
   const path = (m[4] ?? '').replace(/\/+$/, '');
   const i = path.toLowerCase().indexOf(BEACON_API_PATH);
   const basePath = i >= 0 ? path.slice(0, i + BEACON_API_PATH.length) : BEACON_API_PATH;

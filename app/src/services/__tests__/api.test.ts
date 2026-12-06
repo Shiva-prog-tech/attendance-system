@@ -50,6 +50,18 @@ describe('testLogin', () => {
     await expect(testLogin('https://x.test', 'a', 'b')).rejects.toThrow('Student ID or access code is wrong');
     respond(404, {});
     await expect(testLogin('https://x.test', 'a', 'b')).rejects.toThrow('x.test answers, but it is not the attendance server');
+    respond(405, null);
+    await expect(testLogin('https://x.test', 'a', 'b')).rejects.toThrow('x.test answers, but it is not the attendance server');
+    respond(530, null); // Cloudflare/Vercel error page: the laptop server is off
+    await expect(testLogin('https://x.test', 'a', 'b')).rejects.toThrow(/x\.test answers, but the attendance server behind it is not running\. .*not running right now/);
+    respond(500, { message: 'Database unavailable' });
+    await expect(testLogin('https://x.test', 'a', 'b')).rejects.toThrow('Database unavailable');
+  });
+
+  it('posts to the beacon API when the Vercel address is typed without https://', async () => {
+    respond(200, { data: { token: 'abc' } });
+    await testLogin('attendance-system-ashen-phi.vercel.app', 'IMS1', '123456');
+    expect(globalThis.fetch).toHaveBeenCalledWith('https://attendance-system-ashen-phi.vercel.app/api/v1/beacon/test-login', expect.anything());
   });
 
   it('posts to the beacon API when only the laptop address is typed', async () => {
@@ -62,6 +74,8 @@ describe('testLogin', () => {
   it('explains an unreachable laptop and what to try', async () => {
     globalThis.fetch = jest.fn().mockRejectedValue(new TypeError('Network request failed')) as unknown as typeof fetch;
     await expect(testLogin('192.168.1.40', 'a', 'b')).rejects.toThrow(/Cannot reach 192\.168\.1\.40:4000\. .*same Wi-Fi.*http:\/\/192\.168\.1\.40:4000/);
+    // A hosted server: no Wi-Fi advice, but internet access and "the server is not running or waking up".
+    await expect(testLogin('https://attendance.example.com', 'a', 'b')).rejects.toThrow(/Cannot reach attendance\.example\.com\. .*internet access.*not running right now/);
   });
 
   it('rejects unusable addresses without calling the network', async () => {

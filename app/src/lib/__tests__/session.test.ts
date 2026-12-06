@@ -72,6 +72,18 @@ describe('normalizeBaseUrl / isValidUuid', () => {
     expect(normalizeBaseUrl('https://crm.example.com/crm/api/v1/beacon')).toBe('https://crm.example.com/crm/api/v1/beacon');
   });
 
+  it('treats a typed name as a hosted https server, and one-word or .local names as a laptop', () => {
+    const vercel = 'https://attendance-system-ashen-phi.vercel.app/api/v1/beacon';
+    expect(normalizeBaseUrl('attendance-system-ashen-phi.vercel.app')).toBe(vercel);
+    expect(normalizeBaseUrl('Attendance-System-Ashen-Phi.vercel.app/')).toBe(vercel);
+    expect(normalizeBaseUrl('https://attendance-system-ashen-phi.vercel.app')).toBe(vercel);
+    expect(normalizeBaseUrl('https://attendance-system-ashen-phi.vercel.app/students')).toBe(vercel);
+    expect(normalizeBaseUrl('attendance.example.com:8443')).toBe('https://attendance.example.com:8443/api/v1/beacon');
+    expect(normalizeBaseUrl('http://attendance.example.com')).toBe('http://attendance.example.com/api/v1/beacon');
+    expect(normalizeBaseUrl('mylaptop')).toBe('http://mylaptop:4000/api/v1/beacon');
+    expect(normalizeBaseUrl('mylaptop.local')).toBe('http://mylaptop.local:4000/api/v1/beacon');
+  });
+
   it('spots addresses that mean the phone itself', () => {
     expect(isPhoneLocalHost(normalizeBaseUrl('localhost:4000')!)).toBe(true);
     expect(isPhoneLocalHost(normalizeBaseUrl('http://127.0.0.1:4000')!)).toBe(true);

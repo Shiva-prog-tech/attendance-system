@@ -107,7 +107,7 @@ The APK allows plain `http://` so it can talk to a laptop on the local network; 
 | ESP32 firmware | v0.1.1. 4 host tests pass, including all 10 shared vectors. Flashed and boots on an ESP32-D0WD-V3 board. **Advertising not yet confirmed with a phone.** |
 | POC server (`server/`) | Done. 17 tests pass (vectors, status rules, phone-access parsers, HTTP API against a real MongoDB, live events, staff sign-in limit). Phone login and a live-code check-in tested end to end against the running server. |
 | POC dashboard (`dashboard/`) | Done. Typecheck and build clean. Checked page by page in headless Chromium at desktop and phone sizes, with live simulated arrivals. |
-| App changes for the POC | Student ID wording, Server address accepts `192.168.1.40` or a full URL, clear sign-in errors, allows `http://` on the local network. Typecheck, 39 tests and lint clean. |
+| App changes for the POC | Student ID wording, Server address accepts `192.168.1.40`, a hosted name (`attendance-system-ashen-phi.vercel.app`, https) or a full URL, clear sign-in errors, allows `http://` on the local network. v0.1.1 pre-fills the Vercel address; signs in on the Android emulator through Vercel. Typecheck, 41 tests and lint clean. |
 | Server deployment | Dockerfile + Compose (app, MongoDB, optional Caddy HTTPS). Image built and run locally; HTTPS profile not tested (needs a real domain). |
 | CRM `beacon` module | Specified in the internal document 05. Not written yet (the POC server implements the same phone API). |
 
