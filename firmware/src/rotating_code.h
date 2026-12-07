@@ -7,6 +7,15 @@
 //   slot  = floor(unix_seconds / 30)
 //   msg   = room_id (u16 BE) || slot (u64 BE)          10 bytes
 //   minor = HMAC-SHA256(room_key, msg)[0..2] as u16 BE
+//
+// IN SIMPLE WORDS
+//   Every room has a secret key (64 hex characters) that only this board and the server know.
+//   1. Cut time into 30-second windows ("slots"): slot = seconds since 1970 / 30.
+//   2. Mix the room number and the slot number with the secret key (HMAC-SHA256, a standard signing method).
+//   3. Keep the first 2 bytes of the result: a number 0-65535. That is the code broadcast for those 30 seconds.
+//   The server does the same three steps with its copy of the key. Same key + same room + same time = same code.
+//   Without the key nobody can work out the next code, and an old code stops working within about a minute
+//   (the server also accepts the slot before and after, for clocks that are a few seconds apart).
 namespace rc {
 
 constexpr uint64_t kSlotSeconds = 30;

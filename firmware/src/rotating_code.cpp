@@ -6,6 +6,7 @@
 
 namespace rc {
 
+// The 10 bytes that get signed: room number (2 bytes) then slot number (8 bytes), biggest byte first.
 void buildMessage(uint16_t roomId, uint64_t slot, uint8_t out[kMsgLen]) {
   out[0] = static_cast<uint8_t>(roomId >> 8);
   out[1] = static_cast<uint8_t>(roomId);
@@ -14,16 +15,19 @@ void buildMessage(uint16_t roomId, uint64_t slot, uint8_t out[kMsgLen]) {
   }
 }
 
+// The code for one room and one 30-second slot.
 bool computeMinor(const uint8_t key[kKeyLen], uint16_t roomId, uint64_t slot, uint16_t* minor) {
   uint8_t msg[kMsgLen];
   uint8_t mac[32];
-  buildMessage(roomId, slot, msg);
-  if (!crypto::hmacSha256(key, kKeyLen, msg, kMsgLen, mac)) return false;
-  *minor = static_cast<uint16_t>((mac[0] << 8) | mac[1]);
-  memset(mac, 0, sizeof mac);
+  buildMessage(roomId, slot, msg);                                          // 1. room + slot -> 10 bytes
+  if (!crypto::hmacSha256(key, kKeyLen, msg, kMsgLen, mac)) return false;   // 2. sign them with the secret key
+  *minor = static_cast<uint16_t>((mac[0] << 8) | mac[1]);                   // 3. first 2 bytes = the code
+  memset(mac, 0, sizeof mac);                                               //    wipe the rest from memory
   return true;
 }
 
+// A short "fingerprint" of the key (first 8 hex characters of its SHA-256). "show" prints it so a person can
+// check the board and the dashboard hold the same key without ever showing the key itself.
 bool keyFingerprint(const uint8_t key[kKeyLen], char out[9]) {
   uint8_t digest[32];
   if (!crypto::sha256(key, kKeyLen, digest)) return false;

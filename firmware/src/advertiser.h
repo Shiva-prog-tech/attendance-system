@@ -3,6 +3,11 @@
 #include <stdint.h>
 
 // Non-connectable iBeacon advertising every 100 ms (docs/03 §3).
+//
+// IN SIMPLE WORDS
+//   "Advertising" is Bluetooth's way of shouting a short message to everyone nearby, with no pairing or connection.
+//   The ESP32 repeats the same message 10 times a second; every 30 seconds main.cpp calls advertise() again
+//   with the new code.
 namespace advertiser {
 
 void begin();

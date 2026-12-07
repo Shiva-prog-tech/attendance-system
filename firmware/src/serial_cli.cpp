@@ -125,6 +125,7 @@ void handleSetTime(const String& arg) {
   reply(nullptr);
 }
 
+// One complete typed line: split it into the command and its argument, then run the matching handler.
 void handleLine(String input) {
   input.trim();
   if (input.length() == 0) return;
@@ -164,6 +165,10 @@ void begin(BeaconConfig* config, Hooks h) {
   line.reserve(kMaxLine);
 }
 
+// Called from loop(). Reads whatever has arrived on USB, one character at a time:
+//   Enter      -> run the line that was typed
+//   Backspace  -> remove the last character
+//   anything   -> add it to the line and echo it back (key and password echo as *)
 void poll() {
   while (Serial.available() > 0) {
     const int c = Serial.read();
@@ -189,6 +194,8 @@ void poll() {
   }
 }
 
+// "show": line 1 = saved settings (key and password only as "set", plus the key fingerprint),
+//         line 2 = what is happening now (clock, slot, code, state, Wi-Fi), printed by main.cpp.
 void show() {
   char uuid[37];
   config::formatUuid(cfg->uuid, uuid);

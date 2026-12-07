@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Beacon attendance explained</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@700&family=Red+Hat+Text:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a technical explainer for someone new to the project, in plain words
+   IDEA a lab poster about one mechanism: the gate beacon and its 30-second code
+   PICTURE the journey of one check-in, beacon to phone to server to dashboard, drawn as the real objects
+   COLOUR oxford blue band, white panels, magenta for the live code; night ground #070f26
+   TYPE Red Hat Display 700 for titles + Red Hat Text
+   LAYOUT blue title band with the one-minute story, the journey full width under it; phones stack the stations */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#070f26);--ink:light-dark(#0b1f4b,#e8ecf6);--muted:light-dark(#46557a,#a9b4cf);--band:#0b1f4b;--panel:light-dark(#ffffff,#0e1a3d);--soft:light-dark(#f1f4fa,#0b1532);--line:light-dark(#d3dae9,#26345e);--mag:light-dark(#d10f58,#ff4d8d);--ok:light-dark(#0b7a4b,#4fd69c);--no:light-dark(#9a1d1d,#ff8a8a)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Red Hat Text",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Red Hat Display","Red Hat Text",system-ui,sans-serif;font-weight:700;letter-spacing:-.02em;line-height:1.05;text-wrap:balance;margin:0}
+h1{font-size:clamp(34px,5vw,52px)}
+h2{font-size:clamp(26px,3.2vw,34px);margin-bottom:12px}
+h3{font-size:19px;margin-bottom:6px}
+p{margin:0 0 12px;max-width:68ch}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.92em;background:var(--soft);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+a{color:inherit}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.top{background:var(--band);color:#fff;padding-bottom:clamp(90px,10vw,130px)}
+.top .wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:clamp(20px,4vw,56px);align-items:end}
+.top p{color:#dfe5f3;font-size:17px}
+.top .tag{color:#aab6d6;font-size:14px;margin-bottom:14px}
+.story{margin:0;padding:0;list-style:none;counter-reset:s}
+.story li{position:relative;padding-left:34px;margin-bottom:9px;color:#e9edf7}
+.story li::before{counter-increment:s;content:counter(s);position:absolute;left:0;top:1px;width:23px;height:23px;border-radius:50%;background:#fff;color:var(--band);font:700 13px/23px "Red Hat Display",sans-serif;text-align:center}
+.story b{color:#fff}
+.story .code{color:#ff7aa8;font-weight:700}
+.journey{max-width:1240px;margin:calc(-1 * clamp(70px,8vw,100px)) auto 0;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:clamp(18px,3vw,32px);display:grid;grid-template-columns:minmax(0,1fr) 128px minmax(0,1fr) 128px minmax(0,1fr) 128px minmax(0,1fr);align-items:center;row-gap:10px;position:relative}
+.jwrap{padding:0 max(5vw,16px)}
+.st{text-align:center}
+.st svg{width:100%;max-width:150px;height:auto;display:block;margin:0 auto 8px;color:var(--ink)}
+.st h3{font-size:17px}
+.st p{font-size:14px;color:var(--muted);margin:0 auto;max-width:24ch}
+.arrow{font-size:13px;color:var(--muted);text-align:center;line-height:1.3}
+.arrow .line,.trans .line{display:block}
+.arrow .line{height:2px;background:currentColor;margin:8px 4px;position:relative}
+.arrow .line::after{content:"";position:absolute;right:-2px;top:-5px;border:6px solid transparent;border-left:9px solid currentColor;border-right:0}
+.arrow b{color:var(--ink);font-weight:700}
+.arrow .air{color:var(--mag)}
+.keyrow{grid-column:1/6;border:2px dashed var(--line);border-top:0;height:22px;margin:0 14% 0;border-radius:0 0 10px 10px;position:relative}
+.keyrow span{position:absolute;left:50%;bottom:-13px;transform:translateX(-50%);background:var(--panel);padding:0 10px;font-size:13px;color:var(--muted);white-space:nowrap}
+.nav{display:flex;gap:6px 18px;flex-wrap:wrap;max-width:1240px;margin:26px auto 0;padding:0 max(5vw,16px);font-size:15px}
+.nav a{color:var(--muted);text-decoration:none;padding:8px 0;border-bottom:2px solid transparent}
+.nav a:hover,.nav a:focus-visible{color:var(--ink);border-color:var(--mag);outline:none}
+section{border-top:1px solid var(--line)}
+section:first-of-type{border-top:0}
+.lead{color:var(--muted);font-size:17px;margin-bottom:22px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(20px,3vw,40px);align-items:start}
+.panel{background:var(--soft);border:1px solid var(--line);border-radius:12px;padding:clamp(16px,2.4vw,26px)}
+.recipe{display:grid;gap:10px;margin:0;padding:0;list-style:none}
+.recipe li{display:grid;grid-template-columns:30px minmax(0,1fr);gap:10px;align-items:start}
+.recipe .n{width:28px;height:28px;border-radius:50%;background:var(--band);color:#fff;font:700 14px/28px "Red Hat Display",sans-serif;text-align:center}
+:root[data-theme=dark] .recipe .n{background:#2a3a6b}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .recipe .n{background:#2a3a6b}}
+.live .big{font:700 clamp(56px,9vw,88px)/1 "Red Hat Display",sans-serif;color:var(--mag);letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.live .meta{display:flex;flex-wrap:wrap;gap:6px 22px;color:var(--muted);font-size:14px;margin:10px 0 16px}
+.live .meta b{color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bar{height:6px;background:var(--line);border-radius:3px;overflow:hidden;margin-bottom:18px}
+.bar i{display:block;height:100%;background:var(--mag);width:0}
+.slots{width:100%;border-collapse:collapse;font-size:15px}
+.slots th{text-align:left;font-weight:500;color:var(--muted);font-size:13px;padding:6px 8px;border-bottom:1px solid var(--line)}
+.slots td{padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+.slots td.c{font:700 18px "Red Hat Display",sans-serif;font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+.slots td.t{white-space:nowrap;font-variant-numeric:tabular-nums}
+.slots tr.now td{background:color-mix(in srgb,var(--mag) 9%,transparent)}
+.slots tr.now td.c{color:var(--mag)}
+.yes{color:var(--ok);font-weight:700}
+.no{color:var(--no);font-weight:700}
+.small{font-size:14px;color:var(--muted)}
+.states{display:grid;grid-template-columns:minmax(0,1fr) 150px minmax(0,1fr) 150px minmax(0,1fr);align-items:center;gap:8px;margin:8px 0 26px}
+.state{background:var(--soft);border:1px solid var(--line);border-radius:12px;padding:16px;min-height:150px}
+.state.on{border-color:var(--mag);background:color-mix(in srgb,var(--mag) 7%,var(--soft))}
+.state .name{font:700 13px ui-monospace,Menlo,Consolas,monospace;color:var(--muted)}
+.state h3{margin:6px 0}
+.state p{font-size:14px;margin:0;color:var(--muted)}
+.ledrow{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--muted);margin-top:10px}
+.led{width:14px;height:14px;border-radius:50%;background:#3b82f6;box-shadow:0 0 0 3px color-mix(in srgb,#3b82f6 25%,transparent);flex:none}
+.led.np{animation:np 2s steps(1) infinite}
+.led.wt{animation:wt .5s steps(1) infinite}
+@keyframes np{0%{opacity:1}5%{opacity:.15}12.5%{opacity:1}17.5%{opacity:.15}100%{opacity:.15}}
+@keyframes wt{0%{opacity:1}50%{opacity:.15}}
+@media(prefers-reduced-motion:reduce){.led.np,.led.wt{animation:none;opacity:.6}}
+.trans{font-size:13px;color:var(--muted);text-align:center;line-height:1.3}
+.trans .line{height:2px;background:currentColor;margin:8px 2px;position:relative}
+.trans .line::after{content:"";position:absolute;right:-2px;top:-5px;border:6px solid transparent;border-left:9px solid currentColor;border-right:0}
+.trans b{color:var(--ink)}
+.loop{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.loop .panel ol{margin:6px 0 0;padding-left:20px;font-size:15px}
+.loop .panel li{margin-bottom:4px}
+table.files{width:100%;border-collapse:collapse;font-size:15px}
+.files th{text-align:left;font-weight:500;color:var(--muted);font-size:13px;padding:8px;border-bottom:1px solid var(--line)}
+.files td{padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+.files td:first-child{white-space:nowrap}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:16px}
+.card{border:1px solid var(--line);border-radius:12px;padding:18px;background:var(--panel)}
+.card p{font-size:15px;margin:0;color:var(--muted)}
+.limit{border-color:color-mix(in srgb,var(--no) 45%,var(--line))}
+.rules{display:grid;gap:0;margin:0;padding:0;list-style:none}
+.rules li{display:grid;grid-template-columns:minmax(0,15em) minmax(0,1fr);gap:16px;padding:12px 0;border-bottom:1px solid var(--line)}
+.rules li b{font-family:"Red Hat Display",sans-serif}
+.rules li span{color:var(--muted)}
+footer{color:var(--muted);font-size:14px}
+@media(max-width:980px){
+  .journey{grid-template-columns:minmax(0,1fr);row-gap:4px;max-width:560px}
+  .arrow{display:grid;grid-template-columns:2px minmax(0,1fr);gap:14px;text-align:left;align-items:center;padding:4px 0 4px calc(50% - 1px)}
+  .arrow .line{width:2px;height:46px;margin:0}
+  .arrow .line::after{right:auto;left:-5px;top:auto;bottom:-3px;border:6px solid transparent;border-top:9px solid currentColor;border-bottom:0}
+  .keyrow{display:none}
+  .keynote{display:block!important}
+  .states{grid-template-columns:minmax(0,1fr)}
+  .trans{display:flex;align-items:center;gap:12px;text-align:left;padding-left:24px}
+  .trans .line{width:2px;height:34px;margin:0;flex:none}
+  .trans .line::after{right:auto;left:-5px;top:auto;bottom:-3px;border:6px solid transparent;border-top:9px solid currentColor;border-bottom:0}
+}
+@media(max-width:820px){.top .wrap,.two,.loop{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){
+  .arrow{padding-left:24px}
+  .rules li{grid-template-columns:minmax(0,1fr);gap:2px}
+  table{font-size:13px}
+  .stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}
+  .stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:6.5em;text-align:start}
+  .stack td::before{content:attr(data-l);float:inline-start;width:6em;margin-inline-start:-6.5em;color:var(--muted)}
+  .files td:first-child{white-space:normal}
+}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band top" id="one-minute">
+  <div class="wrap">
+    <div>
+      <div class="tag">IMS attendance proof of concept · ESP32 firmware 0.1.1</div>
+      <h1>How beacon attendance works</h1>
+      <p style="margin-top:14px">A student walks through the gate with the app on their phone, and the dashboard marks them present. No card, no QR code, no queue.</p>
+    </div>
+    <div>
+      <p style="font-weight:700;color:#fff;margin-bottom:10px">The whole idea in one minute</p>
+      <ol class="story">
+        <li>A small <b>ESP32 board</b> at the gate keeps broadcasting a Bluetooth message: <b>“I am room 1, the code now is <span class="code" data-live>27307</span>.”</b></li>
+        <li>The code <b>changes every 30 seconds</b>. It is made from a <b>secret key</b> that only the board and the server know.</li>
+        <li>The <b>IMS Attendance app</b> on the student’s phone hears the message and sends the room and code to the server.</li>
+        <li>The <b>server</b> makes the same code with its copy of the key. If they match, the student is checked in.</li>
+        <li>Staff see the student turn <b>present</b> on the <b>dashboard</b> a moment later.</li>
+      </ol>
+    </div>
+  </div>
+</header>
+
+<div class="jwrap">
+  <figure class="journey" role="img" aria-label="One check-in: the beacon broadcasts room and code over Bluetooth, the phone sends them to the server over the internet, the server checks the code with the shared secret key, and the dashboard updates live.">
+    <div class="st">
+      <svg viewBox="0 0 150 110" aria-hidden="true">
+        <path d="M96 30a18 18 0 0 1 0 26M104 22a30 30 0 0 1 0 42M112 14a42 42 0 0 1 0 58" fill="none" stroke="var(--mag)" stroke-width="3.5" stroke-linecap="round"/>
+        <rect x="20" y="22" width="66" height="78" rx="5" fill="#123a6b"/>
+        <rect x="20" y="22" width="66" height="78" rx="5" fill="none" stroke="currentColor" stroke-opacity=".25"/>
+        <path d="M28 30h10v6h8v-6h8v6h8v-6h16" fill="none" stroke="#e8c15a" stroke-width="2.5"/>
+        <rect x="30" y="44" width="46" height="34" rx="2" fill="#c9ced8"/>
+        <rect x="30" y="44" width="46" height="5" fill="#e9ecf2"/>
+        <circle cx="34" cy="90" r="4" fill="var(--mag)"/>
+        <rect x="64" y="86" width="14" height="8" rx="1.5" fill="#9aa3b5"/>
+        <rect x="14" y="40" width="6" height="4" fill="#9aa3b5"/><rect x="14" y="52" width="6" height="4" fill="#9aa3b5"/><rect x="14" y="64" width="6" height="4" fill="#9aa3b5"/><rect x="14" y="76" width="6" height="4" fill="#9aa3b5"/>
+      </svg>
+      <h3>1 · Gate beacon</h3>
+      <p>ESP32 board. Broadcasts room + code 10 times a second.</p>
+    </div>
+    <div class="arrow"><span class="line"></span><span><b>Bluetooth</b><br><span class="air">room 1 · code <span data-live>27307</span></span></span></div>
+    <div class="st">
+      <svg viewBox="0 0 150 110" aria-hidden="true">
+        <rect x="48" y="6" width="54" height="98" rx="10" fill="currentColor"/>
+        <rect x="52" y="14" width="46" height="82" rx="5" fill="var(--panel)"/>
+        <rect x="66" y="9" width="18" height="3" rx="1.5" fill="var(--panel)" opacity=".5"/>
+        <circle cx="75" cy="46" r="14" fill="none" stroke="var(--ok)" stroke-width="3.5"/>
+        <path d="M68 46l5 5 9-10" fill="none" stroke="var(--ok)" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="58" y="70" width="34" height="5" rx="2.5" fill="currentColor" opacity=".35"/>
+        <rect x="62" y="80" width="26" height="5" rx="2.5" fill="currentColor" opacity=".2"/>
+      </svg>
+      <h3>2 · Student’s phone</h3>
+      <p>IMS Attendance app hears the beacon, even when closed.</p>
+    </div>
+    <div class="arrow"><span class="line"></span><span><b>Internet</b><br>student + room + code</span></div>
+    <div class="st">
+      <svg viewBox="0 0 150 110" aria-hidden="true">
+        <g fill="currentColor"><rect x="38" y="12" width="74" height="24" rx="4"/><rect x="38" y="42" width="74" height="24" rx="4"/><rect x="38" y="72" width="74" height="24" rx="4"/></g>
+        <g fill="var(--panel)" opacity=".35"><rect x="46" y="21" width="34" height="6" rx="2"/><rect x="46" y="51" width="34" height="6" rx="2"/><rect x="46" y="81" width="34" height="6" rx="2"/></g>
+        <circle cx="100" cy="24" r="3.5" fill="var(--ok)"/><circle cx="100" cy="54" r="3.5" fill="var(--ok)"/><circle cx="100" cy="84" r="3.5" fill="var(--mag)"/>
+        <path d="M116 96h18" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+        <circle cx="122" cy="84" r="7" fill="none" stroke="#e8a600" stroke-width="3"/><path d="M127 89l8 8m-3-3 3-3" stroke="#e8a600" stroke-width="3" stroke-linecap="round"/>
+      </svg>
+      <h3>3 · Server</h3>
+      <p>Makes the same code with the room’s key. Match = checked in.</p>
+    </div>
+    <div class="arrow"><span class="line"></span><span><b>Live update</b><br>straight away</span></div>
+    <div class="st">
+      <svg viewBox="0 0 150 110" aria-hidden="true">
+        <rect x="22" y="12" width="106" height="70" rx="6" fill="currentColor"/>
+        <rect x="27" y="17" width="96" height="60" rx="3" fill="var(--panel)"/>
+        <rect x="34" y="25" width="50" height="7" rx="3" fill="var(--ok)"/><rect x="34" y="37" width="70" height="7" rx="3" fill="var(--ok)"/><rect x="34" y="49" width="30" height="7" rx="3" fill="#e8a600"/><rect x="34" y="61" width="58" height="7" rx="3" fill="currentColor" opacity=".25"/>
+        <path d="M10 86h130l-8 10H18z" fill="currentColor"/>
+      </svg>
+      <h3>4 · Staff dashboard</h3>
+      <p>Present, late, absent and not-arrived, updating as students walk in.</p>
+    </div>
+    <div class="keyrow"><span>Same secret key on beacon and server → same code. The key never goes over the air.</span></div>
+    <p class="small keynote" style="display:none;margin:12px 0 0;text-align:center">The beacon and the server hold the same secret key, so they make the same code. The key itself never goes over the air.</p>
+  </figure>
+</div>
+
+<nav class="nav scroll" aria-label="Sections">
+  <a href="#code">The 30-second code</a><a href="#esp32">Inside the ESP32</a><a href="#files">The firmware files</a><a href="#setup">Setting up a beacon</a><a href="#rules">What the server decides</a><a href="#design">Design choices</a>
+</nav>
+
+<section class="band" id="code">
+  <div class="wrap">
+    <h2>The 30-second code stops anyone checking in from home</h2>
+    <p class="lead">If the beacon always sent the same message, anyone could record it once and replay it from home. So the message carries a code that changes every 30 seconds, and only someone with the room’s secret key can make the right one.</p>
+    <div class="two">
+      <div>
+        <h3>How the code is made</h3>
+        <ol class="recipe">
+          <li><span class="n">1</span><span><b>Cut time into 30-second windows.</b> Slot number = seconds since 1 Jan 1970 ÷ 30, rounded down. Right now it is slot <code data-slot>…</code>.</span></li>
+          <li><span class="n">2</span><span><b>Sign room + slot with the secret key.</b> The board uses HMAC-SHA256, a standard way to sign data with a key. Room 1 and the slot number become 10 bytes, and the key turns them into 32 random-looking bytes.</span></li>
+          <li><span class="n">3</span><span><b>Keep the first 2 bytes.</b> That gives a number from 0 to 65535: the code broadcast for those 30 seconds.</span></li>
+          <li><span class="n">4</span><span><b>The server repeats steps 1–3</b> with its copy of the key. Same key, room and time give the same code. A wrong key, or an old recording, gives a different number.</span></li>
+        </ol>
+        <p class="small" style="margin-top:16px">The firmware, the server and the test tools share 10 test vectors (<code>docs/test-vectors.json</code>), so all three are checked to compute exactly the same code. The code on this page is computed live in your browser with the same maths.</p>
+      </div>
+      <div class="panel live" aria-live="polite">
+        <div class="small">Code on the air now · room 1</div>
+        <div class="big" id="bigcode">27307</div>
+        <div class="meta"><span>Time <b id="clock">--:--:--</b></span><span>Next code in <b id="left">30 s</b></span><span>Slot <b data-slot>…</b></span></div>
+        <div class="bar"><i id="fill"></i></div>
+        <table class="slots stack">
+          <thead><tr><th>Window</th><th>Server accepts?</th><th style="text-align:right">Code</th></tr></thead>
+          <tbody id="slots"><tr><td colspan="3" class="small">Computing…</td></tr></tbody>
+        </table>
+        <p class="small" style="margin:12px 0 0">Sample: the public test key from <code>docs/test-vectors.json</code>, never a real gate key. The server accepts one window either side of now, because the board’s clock and the server’s can be a few seconds apart.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="esp32">
+  <div class="wrap">
+    <h2>Inside the ESP32: three states, and silent until everything is right</h2>
+    <p class="lead">The board only broadcasts when it knows its room, its secret key and the correct time. A wrong clock would mean wrong codes, so it waits rather than send them. The LED shows the state without a computer.</p>
+    <div class="states" role="img" aria-label="Firmware states: Not provisioned, then Waiting for time once room and key are saved, then Advertising once the clock is set.">
+      <div class="state"><div class="name">NOT_PROVISIONED</div><h3>Not set up</h3><p>No room or no key saved yet. Silent.</p><div class="ledrow"><span class="led np"></span>two quick blinks every 2 s</div></div>
+      <div class="trans"><span class="line"></span><span><b>room + key saved</b><br>over USB</span></div>
+      <div class="state"><div class="name">WAITING_FOR_TIME</div><h3>Waiting for the time</h3><p>Set up, but the clock still says 1970. Silent.</p><div class="ledrow"><span class="led wt"></span>fast blink, twice a second</div></div>
+      <div class="trans"><span class="line"></span><span><b>clock set</b><br>Wi-Fi time, or <code>settime</code></span></div>
+      <div class="state on"><div class="name">ADVERTISING</div><h3>Broadcasting</h3><p>Sends room + code every 100 ms; a new code every 30 s.</p><div class="ledrow"><span class="led"></span>solid on (one short flash every 3 s if Wi-Fi is down)</div></div>
+    </div>
+    <div class="loop">
+      <div class="panel"><h3><code>setup()</code> runs once at power on</h3><ol><li>Open USB serial (115200 baud)</li><li>Read saved settings from flash</li><li>Switch on Bluetooth, still silent</li><li>Connect to Wi-Fi, only to get the time</li><li>Print a summary, same as <code>show</code></li></ol></div>
+      <div class="panel"><h3><code>loop()</code> runs forever</h3><ol><li>Handle characters typed over USB</li><li>Update the LED blink</li><li>Every 250 ms, call <code>tick()</code></li><li>Rest 5 ms so Wi-Fi and Bluetooth get time</li></ol></div>
+      <div class="panel"><h3><code>tick()</code> is the brain</h3><ol><li>Note when Wi-Fi connects or drops</li><li>Once Wi-Fi is up, fetch the internet time</li><li>Pick the state from the facts</li><li>If a new 30-second window started, make the new code and broadcast it</li></ol></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="files">
+  <div class="wrap">
+    <h2>The firmware files: seven parts, one job each</h2>
+    <p class="lead">All in <code>firmware/src/</code>, about 1,000 lines of C++ for the Arduino framework on ESP32. The code has plain-language comments: start with the top of <code>main.cpp</code>.</p>
+    <div class="scroll">
+    <table class="files stack">
+      <thead><tr><th>File</th><th>What it does</th><th>Used when</th></tr></thead>
+      <tbody>
+        <tr><td><code>main.cpp</code></td><td>Start-up, the forever loop and the three states. Decides when to broadcast and when the code changes.</td><td>Always</td></tr>
+        <tr><td><code>rotating_code.cpp</code></td><td>Makes the 30-second code from key, room and time. Also the key fingerprint shown by <code>show</code>.</td><td>Every 30 s</td></tr>
+        <tr><td><code>crypto.cpp</code></td><td>The two standard security functions (SHA-256, HMAC-SHA256) from a well-tested library.</td><td>Every 30 s</td></tr>
+        <tr><td><code>advertiser.cpp</code></td><td>Switches on Bluetooth and puts the message on the air, 10 times a second.</td><td>Every 30 s</td></tr>
+        <tr><td><code>ibeacon_frame.h</code></td><td>The exact 30-byte message: campus UUID, room (major), code (minor). Apple’s iBeacon format, read by iPhone and Android.</td><td>Every 30 s</td></tr>
+        <tr><td><code>config.cpp</code></td><td>Saves and loads room, key, Wi-Fi and UUID in the flash “settings” area (NVS), so they survive power off.</td><td>Start-up and <code>set</code></td></tr>
+        <tr><td><code>serial_cli.cpp</code></td><td>The typed USB commands: <code>show</code>, <code>set room</code>, <code>set key</code>, <code>settime</code>, <code>reboot</code>. Hides the key and password as <code>*</code>.</td><td>Set-up</td></tr>
+        <tr><td><code>led.cpp</code></td><td>The blink patterns for each state.</td><td>Always</td></tr>
+      </tbody>
+    </table>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="setup">
+  <div class="wrap">
+    <h2>Setting up a beacon takes three steps</h2>
+    <div class="two">
+      <ol class="recipe">
+        <li><span class="n">1</span><span><b>Flash the program.</b> Plug the ESP32 into the PC by USB (COM4). In Chrome or Edge open <a href="https://espressif.github.io/esptool-js/">esptool-js</a>, connect at 921600 baud and write <code>ims-beacon-0.1.1-merged.bin</code> at address <code>0x0</code>. The old program is erased block by block and the new one is written and checked.</span></li>
+        <li><span class="n">2</span><span><b>Give it the gate’s key.</b> On the dashboard: Gates → Set up beacon → Create key. Run the command it shows in PowerShell in Downloads: <code>provision-beacon.ps1 -Room 1 -Key … -SetTime</code>. It types the <code>set</code> commands for you and asks for the Wi-Fi password.</span></li>
+        <li><span class="n">3</span><span><b>Check it.</b> In a serial console type <code>show</code>: expect <code>state=ADVERTISING</code>, a code that changes every 30 s, and a <code>key_fp</code> that matches the fingerprint on the Gates page.</span></li>
+      </ol>
+      <div class="panel">
+        <h3>Things that catch people out</h3>
+        <ul style="margin:6px 0 0;padding-left:20px;font-size:15px">
+          <li style="margin-bottom:8px">Flashing the merged <code>.bin</code> also wipes the saved settings. Always do step 2 again after step 1.</li>
+          <li style="margin-bottom:8px">Only one program can use COM4 at a time. Close the esptool-js tab before running the script, or it says “port busy”.</li>
+          <li style="margin-bottom:8px">The Wi-Fi must be 2.4 GHz. A phone hotspot works with “maximise compatibility” on.</li>
+          <li>Without Wi-Fi, <code>-SetTime</code> sets the clock by hand, but it is lost when the board restarts.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="rules">
+  <div class="wrap">
+    <h2>What the server decides</h2>
+    <p class="lead">The beacon only proves “a fresh code was heard”. Everything else is the server’s job. The times are the defaults; staff can change them in Settings.</p>
+    <ul class="rules">
+      <li><b>Check-in accepted</b><span>The code matches the room’s key for the current window, or the one just before or after.</span></li>
+      <li><b>Wrong code</b><span>Refused and logged. 5 wrong codes within 30 minutes lock that student out for 30 minutes.</span></li>
+      <li><b>Present or late</b><span>The first accepted check-in of the day: present at or before 09:15, late after that.</span></li>
+      <li><b>Absent</b><span>No check-in by 11:00 on a class day. Before that the student shows as “not arrived yet”.</span></li>
+      <li><b>Staff override</b><span>A mark by staff (present, absent, excused) always wins over the beacon.</span></li>
+      <li><b>Repeat visits</b><span>After an accepted check-in, the phone waits 10 minutes before checking in again at the same room, so walking past twice is one visit.</span></li>
+    </ul>
+  </div>
+</section>
+
+<section class="band" id="design">
+  <div class="wrap">
+    <h2>Design choices, and why</h2>
+    <div class="cards">
+      <div class="card"><h3>Broadcast, never connect</h3><p>Phones only listen. Any number of students can pass at once, nothing needs pairing, and the board needs no internet to do its job.</p></div>
+      <div class="card"><h3>A code that expires</h3><p>A recording or screenshot of the message is useless a minute later. One window either side is allowed for small clock differences.</p></div>
+      <div class="card"><h3>Wi-Fi only for the clock</h3><p>Check-ins go from the phone to the server, never through the board. If the Wi-Fi drops, the board keeps broadcasting on its own clock.</p></div>
+      <div class="card"><h3>Secrets never shown</h3><p>The key and the Wi-Fi password echo as <code>*</code> and are never printed. <code>show</code> prints only a short fingerprint, to compare with the dashboard.</p></div>
+      <div class="card"><h3>Silent until correct</h3><p>No room, no key or no clock means no broadcast, so the board can never send a wrong code.</p></div>
+      <div class="card"><h3>Phones wake themselves</h3><p>On iPhone, Location Services wakes the app at the gate even when it is closed. On Android, a background scanning service listens.</p></div>
+      <div class="card limit"><h3>Known limit</h3><p>The server checks that the code is fresh, not where the phone is. A code passed on to someone else within about a minute would be accepted. Signal strength is stored with every check-in for review.</p></div>
+    </div>
+  </div>
+</section>
+
+<footer class="band" style="padding-top:0">
+  <div class="wrap">Details: <code>docs/03-beacon-firmware.md</code> (firmware), <code>docs/07-poc-server-and-dashboard.md</code> (server and dashboard), <code>firmware/src/</code> (the code, with comments).</div>
+</footer>
+
+<script>
+{
+  // Same maths as firmware/src/rotating_code.cpp. Public test key from docs/test-vectors.json (sample only).
+  const KEY = '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f';
+  const ROOM = 1;
+  const $ = (id) => document.getElementById(id);
+  const pad = (n) => String(n).padStart(2, '0');
+  const hm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  let cryptoKey = null;
+  let shownSlot = -1;
+
+  async function codeFor(slot) {
+    if (!cryptoKey) {
+      const raw = new Uint8Array(KEY.match(/../g).map((h) => parseInt(h, 16)));
+      cryptoKey = await crypto.subtle.importKey('raw', raw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    }
+    const msg = new Uint8Array(10);
+    const dv = new DataView(msg.buffer);
+    dv.setUint16(0, ROOM);
+    dv.setBigUint64(2, BigInt(slot));
+    const mac = new Uint8Array(await crypto.subtle.sign('HMAC', cryptoKey, msg));
+    return (mac[0] << 8) | mac[1];
+  }
+
+  async function showSlot(slot) {
+    const rows = [
+      { off: -2, ok: false, why: 'too old' },
+      { off: -1, ok: true, why: 'clock allowance' },
+      { off: 0, ok: true, why: 'on the air now' },
+      { off: 1, ok: true, why: 'clock allowance' },
+    ];
+    const codes = await Promise.all(rows.map((r) => codeFor(slot + r.off)));
+    if (slot !== shownSlot) return;
+    document.querySelectorAll('[data-live]').forEach((el) => { el.textContent = String(codes[2]); });
+    document.querySelectorAll('[data-slot]').forEach((el) => { el.textContent = String(slot); });
+    $('bigcode').textContent = String(codes[2]);
+    $('slots').innerHTML = rows.map((r, i) => {
+      const from = new Date((slot + r.off) * 30000);
+      const to = new Date((slot + r.off + 1) * 30000 - 1000);
+      return `<tr class="${r.off === 0 ? 'now' : ''}"><td class="t">${hm(from)}–${hm(to)}</td>` +
+        `<td><span class="${r.ok ? 'yes' : 'no'}">${r.ok ? 'Yes' : 'No'}</span> · ${r.why}</td><td class="c">${codes[i]}</td></tr>`;
+    }).join('');
+  }
+
+  function tick() {
+    const now = Date.now();
+    const slot = Math.floor(now / 30000);
+    const left = 30 - Math.floor((now % 30000) / 1000);
+    $('clock').textContent = hm(new Date(now));
+    $('left').textContent = `${left} s`;
+    $('fill').style.width = `${((now % 30000) / 30000) * 100}%`;
+    if (slot !== shownSlot) {
+      shownSlot = slot;
+      showSlot(slot).catch(() => {});
+    }
+  }
+
+  if (window.crypto && crypto.subtle && typeof BigInt === 'function') {
+    tick();
+    setInterval(tick, 250);
+  } else {
+    $('slots').innerHTML = '<tr><td colspan="3" class="small">This browser cannot run the live demo. The example code 27307 is from the test vectors.</td></tr>';
+  }
+}
+</script>
+</body>
+</html>

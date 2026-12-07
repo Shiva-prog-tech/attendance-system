@@ -31,6 +31,8 @@ String getStr(const char* key, const char* fallback) {
   return prefs.isKey(key) ? prefs.getString(key, fallback) : String(fallback);
 }
 
+// Called once at start-up. Reads every setting from flash; anything missing or invalid gets its default,
+// and a missing room or key leaves the beacon in NOT_PROVISIONED (silent) until it is set.
 void load(BeaconConfig& c) {
   openRw();  // read-write so the namespace is created on first boot
   c.ssid = getStr("ssid", "");
@@ -50,6 +52,10 @@ void load(BeaconConfig& c) {
   prefs.end();
 }
 
+// The setters below all follow the same 3 steps:
+//   1. check the value (wrong value -> return an error message, nothing is saved)
+//   2. save it to flash
+//   3. update the running copy c, so the change takes effect without a restart (Wi-Fi changes need "reboot")
 const char* setSsid(BeaconConfig& c, const String& v) {
   if (v.length() < 1 || v.length() > 32) return "ssid must be 1-32 bytes";
   openRw();

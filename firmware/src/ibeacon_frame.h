@@ -6,6 +6,12 @@
 // Raw 30-byte iBeacon advertisement (docs/03 §3). Built by hand because the Arduino BLEBeacon
 // helper in core 2.x byte-swaps major/minor and reverses the UUID.
 //
+// IN SIMPLE WORDS: this is the exact message the phone hears. iBeacon is Apple's standard beacon format, which
+// both iPhones and Android phones understand. It carries three numbers:
+//   UUID  = "this is an IMS beacon" (same on every board on campus)
+//   major = the room number
+//   minor = the rotating code for the current 30 seconds
+//
 //   02 01 06                 flags (LE General Discoverable, BR/EDR not supported)
 //   1A FF 4C 00 02 15        length 26, manufacturer data, Apple (0x004C, LE), iBeacon type + length
 //   <16 bytes UUID>          in printed order
