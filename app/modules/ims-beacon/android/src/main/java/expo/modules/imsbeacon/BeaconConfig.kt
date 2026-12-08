@@ -9,6 +9,58 @@ import java.util.TimeZone
 import org.json.JSONArray
 import org.json.JSONObject
 
+/**
+ * Detection rules set by the server (signal limit per room, check-in interval, wait before checking in), so a student
+ * cannot loosen them in the app. Mirrors `DetectionPolicy` in src/ImsBeacon.types.ts.
+ */
+data class DetectionPolicy(
+  val heartbeatSeconds: Int,
+  val dwellSeconds: Int,
+  val stayGapSeconds: Int,
+  /** room (iBeacon major) → weakest accepted RSSI; rooms without a limit are absent */
+  val roomMinRssi: Map<Int, Int>,
+) {
+  fun toJson(): JSONObject = JSONObject()
+    .put("heartbeatSeconds", heartbeatSeconds)
+    .put("dwellSeconds", dwellSeconds)
+    .put("stayGapSeconds", stayGapSeconds)
+    .put("roomMinRssi", JSONObject().apply { roomMinRssi.forEach { (room, min) -> put(room.toString(), min) } })
+
+  companion object {
+    fun fromJson(json: JSONObject?): DetectionPolicy? {
+      if (json == null) return null
+      val rooms = json.optJSONObject("roomMinRssi")
+      return DetectionPolicy(
+        heartbeatSeconds = json.optInt("heartbeatSeconds", 0).coerceIn(0, 3600),
+        dwellSeconds = json.optInt("dwellSeconds", 0).coerceIn(0, 600),
+        stayGapSeconds = json.optInt("stayGapSeconds", 0).coerceIn(0, 7200),
+        roomMinRssi = rooms?.keys()?.asSequence()?.mapNotNull { k -> k.toIntOrNull()?.let { it to rooms.getInt(k) } }?.toMap() ?: emptyMap(),
+      )
+    }
+
+    /**
+     * The server's reply format: { heartbeat_seconds, dwell_seconds, stay_gap_seconds, rooms: [{ room, min_rssi }] }.
+     * A reply may cover only some rooms: those are updated, the others kept from `base`.
+     */
+    fun mergeServer(base: DetectionPolicy?, json: JSONObject): DetectionPolicy {
+      val rooms = (base?.roomMinRssi ?: emptyMap()).toMutableMap()
+      json.optJSONArray("rooms")?.let { list ->
+        for (i in 0 until list.length()) {
+          val item = list.optJSONObject(i) ?: continue
+          val room = item.optInt("room", -1).takeIf { it >= 0 } ?: continue
+          if (item.isNull("min_rssi")) rooms.remove(room) else rooms[room] = item.optInt("min_rssi")
+        }
+      }
+      return DetectionPolicy(
+        heartbeatSeconds = json.optInt("heartbeat_seconds", base?.heartbeatSeconds ?: 0).coerceIn(0, 3600),
+        dwellSeconds = json.optInt("dwell_seconds", base?.dwellSeconds ?: 0).coerceIn(0, 600),
+        stayGapSeconds = json.optInt("stay_gap_seconds", base?.stayGapSeconds ?: 0).coerceIn(0, 7200),
+        roomMinRssi = rooms,
+      )
+    }
+  }
+}
+
 /** Persisted configuration. Mirrors `BeaconConfig` in src/ImsBeacon.types.ts. */
 data class BeaconConfig(
   val uuid: String,
@@ -19,6 +71,7 @@ data class BeaconConfig(
   val minRssi: Int,
   val notificationTitle: String,
   val notificationText: String,
+  val policy: DetectionPolicy? = null,
 ) {
   val isComplete: Boolean get() = uuid.isNotBlank() && apiBaseUrl.isNotBlank() && userId.isNotBlank()
   val isMock: Boolean get() = apiBaseUrl == MOCK_API_BASE_URL
@@ -31,6 +84,21 @@ data class BeaconConfig(
   }
 }
 
+/** JS → native `policy` inside `configure()`. */
+class DetectionPolicyRecord : Record {
+  @Field val heartbeatSeconds: Int = 0
+  @Field val dwellSeconds: Int = 0
+  @Field val stayGapSeconds: Int = 0
+  @Field val roomMinRssi: Map<String, Int> = emptyMap()
+
+  fun toPolicy() = DetectionPolicy(
+    heartbeatSeconds = heartbeatSeconds.coerceIn(0, 3600),
+    dwellSeconds = dwellSeconds.coerceIn(0, 600),
+    stayGapSeconds = stayGapSeconds.coerceIn(0, 7200),
+    roomMinRssi = roomMinRssi.mapNotNull { (k, v) -> k.toIntOrNull()?.let { it to v.coerceIn(-127, 0) } }.toMap(),
+  )
+}
+
 /** JS → native argument of `configure()`. */
 class BeaconConfigRecord : Record {
   @Field val uuid: String = ""
@@ -41,6 +109,7 @@ class BeaconConfigRecord : Record {
   @Field val minRssi: Int = -100
   @Field val androidNotificationTitle: String = "IMS Attendance"
   @Field val androidNotificationText: String = "Looking for your classroom beacon"
+  @Field val policy: DetectionPolicyRecord? = null
 
   fun toConfig() = BeaconConfig(
     uuid = uuid.trim(),
@@ -51,6 +120,7 @@ class BeaconConfigRecord : Record {
     minRssi = minRssi.coerceIn(-127, 0),
     notificationTitle = androidNotificationTitle,
     notificationText = androidNotificationText,
+    policy = policy?.toPolicy(),
   )
 }
 

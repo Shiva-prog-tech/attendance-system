@@ -1,4 +1,4 @@
-import { ApiError, parseTestLogin, testLogin } from '../api';
+import { ApiError, fetchPolicy, parseTestLogin, testLogin } from '../api';
 
 describe('parseTestLogin', () => {
   it('reads the CRM envelope', () => {
@@ -14,7 +14,13 @@ describe('parseTestLogin', () => {
       apiBaseUrl: 'https://x.test/api/v1/beacon',
       token: 't',
       expiresAt: '2026-12-05T21:00:00Z',
+      policy: null,
     });
+  });
+
+  it('keeps the detection rules sent with the sign-in', () => {
+    const s = parseTestLogin({ data: { token: 't', policy: { heartbeat_seconds: 300, dwell_seconds: 30, stay_gap_seconds: 660, rooms: [{ room: 1, min_rssi: -85 }] } } }, 'a', 'u');
+    expect(s.policy).toEqual({ heartbeatSeconds: 300, dwellSeconds: 30, stayGapSeconds: 660, roomMinRssi: { '1': -85 } });
   });
 
   it('reads a bare object and falls back to the typed ID', () => {
@@ -43,6 +49,30 @@ describe('testLogin', () => {
       expect.objectContaining({ method: 'POST', body: JSON.stringify({ tester_id: 'tester-07', access_code: 'secret' }) }),
     );
     expect(s.token).toBe('abc');
+  });
+
+  it('sends the phone ID for "one phone per student", and shows the server reason when another phone is registered', async () => {
+    respond(200, { data: { token: 'abc' } });
+    await testLogin('https://x.test/api/v1/beacon', 'IMS1', '111111', { id: 'android-id', model: 'Pixel 7', platform: 'android' });
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      'https://x.test/api/v1/beacon/test-login',
+      expect.objectContaining({
+        body: JSON.stringify({ tester_id: 'IMS1', access_code: '111111', device_id: 'android-id', device_model: 'Pixel 7', platform: 'android' }),
+      }),
+    );
+    respond(403, { message: 'Your ID is registered to another phone (Moto G84) since 7 Dec 2026. Ask staff to approve this phone, then sign in again.', data: { reason: 'device_mismatch' } });
+    await expect(testLogin('https://x.test', 'IMS1', '111111', { id: 'x', model: 'y', platform: 'android' })).rejects.toThrow(/registered to another phone/);
+  });
+
+  it('fetches the current rules, and never throws', async () => {
+    const session = { mode: 'test' as const, userId: 'a', displayName: 'a', apiBaseUrl: 'https://x.test/api/v1/beacon', token: 'tok', expiresAt: null };
+    respond(200, { data: { heartbeat_seconds: 300, dwell_seconds: 30, stay_gap_seconds: 660, rooms: [] } });
+    await expect(fetchPolicy(session)).resolves.toEqual({ heartbeatSeconds: 300, dwellSeconds: 30, stayGapSeconds: 660, roomMinRssi: {} });
+    expect(globalThis.fetch).toHaveBeenCalledWith('https://x.test/api/v1/beacon/policy', expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer tok' }) }));
+    respond(404, {});
+    await expect(fetchPolicy(session)).resolves.toBeNull();
+    globalThis.fetch = jest.fn().mockRejectedValue(new Error('offline')) as unknown as typeof fetch;
+    await expect(fetchPolicy(session)).resolves.toBeNull();
   });
 
   it('maps 401 and 404 to clear messages', async () => {

@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
-import { ArrowUpRight, Clock, DoorOpen, Footprints, Play, School, Search, ShieldAlert, Sparkles, Users } from 'lucide-react';
+import { ArrowUpRight, CircleCheck, CircleX, Clock, DoorOpen, Footprints, ListChecks, Play, School, Search, ShieldAlert, Smartphone, Sparkles, TriangleAlert, Users } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 
@@ -9,11 +9,12 @@ import { MarkMenu } from '../components/marks';
 import { useToast } from '../components/toast';
 import { Avatar, Button, CardHeader, DateStepper, EmptyState, ErrorNote, Menu, MenuItem, PageHeader, Segmented, Spinner, StatusIcon, StatusPill, cx } from '../components/ui';
 import { api } from '../lib/api';
-import { fmtDate, fmtDateLong, fmtHHMM, fmtTime, greeting, pct, plural, relative, todayKey } from '../lib/format';
+import { REASON_LABEL, delayText, repeatPopupsOn, setRepeatPopups } from '../lib/checkins';
+import { fmtDate, fmtDateLong, fmtHHMM, fmtTime, fmtTimeSec, greeting, pct, plural, relative, todayKey } from '../lib/format';
 import { useNow } from '../lib/hooks';
 import { useLive } from '../lib/live';
-import { DAY_ORDER, STATUS, isIn } from '../lib/status';
-import type { DayRow, DayView, GateToday, Me, Status } from '../lib/types';
+import { DAY_ORDER, STATUS, fmtMinutes, isIn } from '../lib/status';
+import type { CheckinLog, DayRow, DayView, GateToday, Me, Status } from '../lib/types';
 
 type Filter = 'all' | Status;
 
@@ -59,6 +60,8 @@ export function Today({ me }: { me: Me }) {
 
       {setup.data && !setup.data.firstCheckin && <GetStarted setup={setup.data} />}
 
+      <Attention day={day} />
+
       {day.totals.total === 0 ? (
         setup.data?.firstCheckin ? (
           <div className="card">
@@ -81,10 +84,58 @@ export function Today({ me }: { me: Me }) {
             <GatesCard gates={day.gates} isToday={day.isToday} />
           </div>
 
+          <CheckinLogCard key={day.date} date={day.date} isToday={day.isToday} />
+
           <div ref={rosterRef} className="scroll-mt-24">
             <Roster day={day} filter={filter} setFilter={setFilter} />
           </div>
         </>
+      )}
+    </div>
+  );
+}
+
+// --- what staff should look at: beacons in trouble, students asking to use another phone ------------------------
+function Attention({ day }: { day: DayView }) {
+  const gates = day.gates.filter((g) => g.health);
+  if (gates.length === 0 && day.phoneRequests.length === 0) return null;
+  return (
+    <div className="mb-5 space-y-3">
+      {gates.map((g) => (
+        <div key={g.roomId} role="alert" className="flex items-start gap-3 rounded-2xl border border-late/40 bg-late/10 px-4 py-3 text-sm text-ink">
+          <TriangleAlert className="mt-0.5 size-5 shrink-0 text-late-text" aria-hidden />
+          <p className="flex-1">
+            <strong className="font-semibold">{g.name}:</strong> {g.health!.message}
+          </p>
+          <Link to="/gates" className="shrink-0 font-medium underline">
+            Gates
+          </Link>
+        </div>
+      ))}
+      {day.phoneRequests.length > 0 && (
+        <div className="flex items-start gap-3 rounded-2xl border border-line bg-white px-4 py-3 text-sm text-ink">
+          <Smartphone className="mt-0.5 size-5 shrink-0 text-ink-2" aria-hidden />
+          <div className="flex-1">
+            <p>
+              <strong className="font-semibold">{plural(day.phoneRequests.length, 'student')}</strong> tried to sign in on a phone that is not registered to them. Approve
+              only a student’s own new phone: a friend’s phone would let them check in for each other.
+            </p>
+            <ul className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1">
+              {day.phoneRequests.map((r) => (
+                <li key={r.studentId}>
+                  <Link to={`/students/${r.studentId}`} className="font-medium underline">
+                    {r.name}
+                  </Link>
+                  <span className="text-ink-2">
+                    {' '}
+                    · {r.model || 'unknown phone'}
+                    {r.takenBy ? ` (registered to ${r.takenBy})` : ''}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
       )}
     </div>
   );
@@ -154,6 +205,16 @@ function HeroCard({ day, onShowMissing }: { day: DayView; onShowMissing: () => v
         <span>
           Absent if not in by <strong className="font-medium text-ink">{fmtHHMM(day.settings.absentAfter)}</strong>
         </span>
+        {day.settings.minPresencePercent > 0 && (
+          <span title="Below this the day counts as partial">
+            In class at least <strong className="font-medium text-ink">{day.settings.minPresencePercent}%</strong> of {fmtHHMM(day.settings.startsAt)} – {fmtHHMM(day.settings.endsAt)}
+          </span>
+        )}
+        {day.isToday && (
+          <span className="inline-flex items-center gap-1.5" title="Phones that heard a beacon in the last few minutes. Compare with a headcount.">
+            <Users className="size-4" aria-hidden /> <strong className="font-medium text-ink">{day.inRoomNow}</strong> in the room now
+          </span>
+        )}
         {day.rejectedCheckins > 0 && (
           <span className="inline-flex items-center gap-1.5" title="Wrong or replayed beacon codes. Nobody is marked present by these.">
             <ShieldAlert className="size-4" aria-hidden /> {plural(day.rejectedCheckins, 'check-in')} refused
@@ -253,10 +314,19 @@ function StatusTiles({ day, active, onPick }: { day: DayView; active: Filter; on
     pending: `absent at ${fmtHHMM(day.settings.absentAfter)}`,
     absent: day.isToday ? `not in by ${fmtHHMM(day.settings.absentAfter)}` : 'did not come in',
     excused: 'leave approved',
+    partial: `in class under ${day.settings.minPresencePercent}%`,
   };
-  const order: Status[] = day.isToday && t.pending > 0 ? ['present', 'late', 'pending', 'absent', 'excused'] : ['present', 'late', 'absent', 'excused'];
+  const order: Status[] = [
+    'present',
+    'late',
+    ...(t.partial > 0 ? (['partial'] as Status[]) : []),
+    ...(day.isToday && t.pending > 0 ? (['pending'] as Status[]) : []),
+    'absent',
+    'excused',
+  ];
+  const cols: Record<number, string> = { 4: 'sm:grid-cols-4', 5: 'sm:grid-cols-3 lg:grid-cols-5', 6: 'sm:grid-cols-3 lg:grid-cols-6' };
   return (
-    <div className={cx('mt-5 grid grid-cols-2 gap-3 sm:gap-4', order.length === 5 ? 'sm:grid-cols-3 lg:grid-cols-5' : 'sm:grid-cols-4')}>
+    <div className={cx('mt-5 grid grid-cols-2 gap-3 sm:gap-4', cols[order.length])}>
       {order.map((s) => {
         const meta = STATUS[s];
         const selected = active === s;
@@ -351,6 +421,107 @@ function ArrivalsCard({ day }: { day: DayView }) {
   );
 }
 
+// --- every check-in, repeats and refused ones included ---------------------------------------------
+// "Arriving now" shows each student once (their first check-in of the day). This lists every check-in, so a
+// student who was already marked and walks past again is visible too.
+function CheckinLogCard({ date, isToday }: { date: string; isToday: boolean }) {
+  const [limit, setLimit] = useState(50);
+  const [popups, setPopups] = useState(repeatPopupsOn);
+  const now = useNow(5_000);
+  const q = useQuery({
+    queryKey: ['checkins', date, limit],
+    queryFn: () => api.get<CheckinLog>(`/v1/admin/checkins?date=${date}&limit=${limit}`),
+    placeholderData: keepPreviousData,
+  });
+  const log = q.data;
+  const togglePopups = () => {
+    setRepeatPopups(!popups);
+    setPopups(!popups);
+  };
+  return (
+    <section className="card mt-5" aria-labelledby="log-title">
+      <CardHeader
+        title={<span id="log-title">Check-in log</span>}
+        subtitle={
+          log && log.total > 0
+            ? `${plural(log.total, 'check-in')}${log.refused ? ` · ${log.refused} refused` : ''}, repeats included`
+            : 'Every check-in at the gates, repeats and refused ones included'
+        }
+        actions={
+          isToday ? (
+            <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] text-ink-2 select-none" title="Show a pop-up when a student who is already marked checks in again">
+              <input type="checkbox" className="size-4 accent-ink" checked={popups} onChange={togglePopups} />
+              Pop-up for repeats
+            </label>
+          ) : undefined
+        }
+      />
+      {q.isPending ? (
+        <Spinner />
+      ) : q.isError ? (
+        <div className="p-5">
+          <ErrorNote error={q.error} />
+        </div>
+      ) : log!.items.length === 0 ? (
+        <EmptyState icon={ListChecks} title="No check-ins">
+          {isToday ? 'Each time a phone reports a gate beacon, it is listed here within seconds.' : 'Nobody checked in that day.'}
+        </EmptyState>
+      ) : (
+        <>
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full min-w-[720px] text-sm">
+              <thead className="border-y border-line bg-[#fafafa] text-left text-xs text-ink-2">
+                <tr>
+                  <th className="px-5 py-2.5 font-medium">When</th>
+                  <th className="px-5 py-2.5 font-medium">Student</th>
+                  <th className="px-5 py-2.5 font-medium">Gate</th>
+                  <th className="px-5 py-2.5 font-medium">Result</th>
+                  <th className="px-5 py-2.5 text-right font-medium">Signal</th>
+                  <th className="px-5 py-2.5 font-medium">Phone</th>
+                </tr>
+              </thead>
+              <tbody className="tnum">
+                {log!.items.map((c) => {
+                  const fresh = isToday && now - Date.parse(c.at) < 12_000;
+                  const late = delayText(c.delayedSeconds);
+                  return (
+                    <tr key={c.id} className={cx('border-b border-line last:border-0', fresh && 'animate-flash')}>
+                      <td className="px-5 py-2.5 whitespace-nowrap text-ink">{fmtTimeSec(c.at)}</td>
+                      <td className="px-5 py-2.5 whitespace-nowrap">
+                        <Link to={`/students/${encodeURIComponent(c.studentId)}`} className="font-medium text-ink hover:underline">
+                          {c.name}
+                        </Link>
+                        <span className="ml-2 text-xs text-ink-2">{c.studentId}</span>
+                      </td>
+                      <td className="px-5 py-2.5 whitespace-nowrap text-ink-2">{c.gate}</td>
+                      <td className="px-5 py-2.5 whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1.5 text-ink">
+                          {c.accepted ? <CircleCheck className="size-4 text-present" aria-hidden /> : <CircleX className="size-4 text-absent" aria-hidden />}
+                          {c.accepted ? (c.firstOfDay ? 'Arrived' : 'Again') : (REASON_LABEL[c.reason] ?? c.reason)}
+                        </span>
+                        {late && <span className="ml-2 text-xs text-late-text">{late}</span>}
+                      </td>
+                      <td className="px-5 py-2.5 text-right whitespace-nowrap text-ink-2">{c.rssi != null ? `${c.rssi} dBm` : '–'}</td>
+                      <td className="px-5 py-2.5 whitespace-nowrap text-ink-2">{c.simulated ? 'Demo simulator' : [c.deviceModel, c.platform].filter(Boolean).join(' · ') || '–'}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {log!.hasMore && (
+            <div className="flex justify-center border-t border-line p-3">
+              <Button size="sm" variant="ghost" loading={q.isFetching} onClick={() => setLimit((l) => Math.min(500, l + 100))}>
+                Show more
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 // --- gates -----------------------------------------------------------------------------------------
 function GatesCard({ gates, isToday }: { gates: GateToday[]; isToday: boolean }) {
   const { gatePulse } = useLive();
@@ -377,9 +548,13 @@ function GatesCard({ gates, isToday }: { gates: GateToday[]; isToday: boolean })
                 <Icon className="relative size-5 text-ink" aria-hidden />
               </span>
               <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-semibold text-ink">{g.name}</p>
-                <p className="truncate text-xs text-ink-2">
+                <p className="flex items-center gap-1.5 truncate text-sm font-semibold text-ink">
+                  {g.name}
+                  {g.health && <TriangleAlert className="size-4 shrink-0 text-late-text" aria-label={g.health.message} />}
+                </p>
+                <p className="truncate text-xs text-ink-2" title={g.health?.message}>
                   {g.active ? (g.lastCheckinAt ? `Last check-in ${relative(g.lastCheckinAt, now)}` : 'No check-ins yet') : 'Switched off'}
+                  {isToday && g.active && ` · ${g.inRoomNow} in the room`}
                 </p>
               </div>
               <div className="text-right">
@@ -396,7 +571,7 @@ function GatesCard({ gates, isToday }: { gates: GateToday[]; isToday: boolean })
 }
 
 // --- everyone ----------------------------------------------------------------------------------------
-const ROSTER_ORDER: Record<Status, number> = { pending: 0, absent: 1, late: 2, present: 3, excused: 4, off: 5 };
+const ROSTER_ORDER: Record<Status, number> = { pending: 0, absent: 1, partial: 2, late: 3, present: 4, excused: 5, off: 6 };
 
 function Roster({ day, filter, setFilter }: { day: DayView; filter: Filter; setFilter: (f: Filter) => void }) {
   const [query, setQuery] = useState('');
@@ -412,7 +587,7 @@ function Roster({ day, filter, setFilter }: { day: DayView; filter: Filter; setF
     .filter((r) => filter === 'all' || r.status === filter)
     .filter((r) => !query || `${r.name} ${r.studentId} ${r.program}`.toLowerCase().includes(query.toLowerCase()))
     .sort((a, b) => ROSTER_ORDER[a.status] - ROSTER_ORDER[b.status] || a.name.localeCompare(b.name));
-  const chips: Filter[] = ['all', ...(['pending', 'absent', 'late', 'present', 'excused'] as Status[]).filter((s) => counts[s])];
+  const chips: Filter[] = ['all', ...(['pending', 'absent', 'partial', 'late', 'present', 'excused'] as Status[]).filter((s) => counts[s])];
 
   return (
     <section className="card mt-5" aria-labelledby="roster-title">
@@ -470,9 +645,18 @@ function Roster({ day, filter, setFilter }: { day: DayView; filter: Filter; setF
   );
 }
 
+/** "in the room" / "left 10:42 · 1 h 40 min in class" for a student who came in. */
+function presenceText(row: DayRow): string {
+  const p = row.presence;
+  if (!p || !row.firstSeenAt) return '';
+  const time = `${fmtMinutes(p.minutes)} in class${p.requiredMinutes ? ` of ${fmtMinutes(p.requiredMinutes)}` : ''}`;
+  if (p.inRoom) return ` · in the room · ${time}`;
+  return ` · left ${p.leftAt ? fmtTime(p.leftAt) : ''} · ${time}`;
+}
+
 function StudentTile({ row, date, fresh }: { row: DayRow; date: string; fresh: boolean }) {
-  const detail = isIn(row.status)
-    ? `${row.firstSeenAt ? fmtTime(row.firstSeenAt) : 'Marked by staff'}${row.gate ? ` · ${row.gate.name}` : ''}`
+  const detail = isIn(row.status) || row.status === 'partial'
+    ? `${row.firstSeenAt ? fmtTime(row.firstSeenAt) : 'Marked by staff'}${row.gate ? ` · ${row.gate.name}` : ''}${row.source === 'manual' ? '' : presenceText(row)}`
     : row.status === 'excused'
       ? row.manualNote || 'Leave approved'
       : row.status === 'pending'
@@ -489,6 +673,11 @@ function StudentTile({ row, date, fresh }: { row: DayRow; date: string; fresh: b
           <span className="font-medium text-ink">{STATUS[row.status].label}</span> · {detail}
         </p>
         {row.source === 'manual' && <p className="truncate text-[11px] text-ink-2">Set by staff</p>}
+        {row.flags.includes('offline_arrival') && (
+          <p className="truncate text-[11px] text-late-text" title="The phone had no connection when it heard the beacon and sent the check-in later. Check if in doubt.">
+            Arrival sent late (phone offline)
+          </p>
+        )}
       </Link>
       <MarkMenu studentId={row.studentId} name={row.name} date={date} source={row.source} compact />
     </li>

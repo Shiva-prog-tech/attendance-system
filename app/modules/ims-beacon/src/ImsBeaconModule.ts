@@ -17,6 +17,8 @@ declare class ImsBeaconNativeModule extends NativeModule<ImsBeaconModuleEvents> 
   getStatus(): Promise<BeaconStatus>;
   /** iOS: shows the Core Bluetooth prompt if needed and resolves with the state. Android: resolves with the state. */
   requestBluetoothPermission(): Promise<BluetoothState>;
+  /** Android only: opens the system question that turns battery optimisation off for this app. */
+  requestIgnoreBatteryOptimizations?(): Promise<void>;
   /** Range now and post a check-in for the strongest beacon, ignoring the cooldown. */
   checkInNow(): Promise<void>;
   /** Newest first. */

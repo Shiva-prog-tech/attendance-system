@@ -73,6 +73,8 @@ internal object CheckinClient {
     } else {
       null
     }
+    // Detection rules from the server; BeaconController takes them out before the result goes to JS.
+    data?.optJSONObject("policy")?.let { result.put("policy", it) }
     return result
       .put("accepted", ok && serverAccepted)
       .put("reason", reason)

@@ -15,9 +15,11 @@ export type PermissionSnapshot = {
   /** iOS Core Bluetooth (only used to show whether Bluetooth is on). */
   bluetoothStatus: PermState;
   notifications: PermState;
+  /** Android: battery optimisation off for the app (needed to keep detecting while it is closed). iOS: notApplicable. */
+  backgroundRunning: PermState;
 };
 
-export type ProblemAction = 'permissions' | 'bluetooth' | 'start' | 'signin' | 'none';
+export type ProblemAction = 'permissions' | 'bluetooth' | 'location' | 'battery' | 'start' | 'signin' | 'none';
 
 export type Problem = {
   id: string;
@@ -44,6 +46,16 @@ export function findProblems(
       detail: 'Turn Bluetooth on. Classroom beacons cannot be detected without it.',
       severity: 'blocking',
       action: 'bluetooth',
+    });
+  }
+
+  if (status?.locationServices === false) {
+    problems.push({
+      id: 'location-off',
+      title: 'Location is off',
+      detail: 'Swipe down and turn on Location. Android hides classroom beacons from apps while Location is off.',
+      severity: 'blocking',
+      action: 'location',
     });
   }
 
@@ -95,6 +107,15 @@ export function findProblems(
         action: 'permissions',
       });
     }
+    if (platform === 'android' && perms.backgroundRunning === 'denied') {
+      problems.push({
+        id: 'battery-optimised',
+        title: 'Battery saving can stop attendance',
+        detail: 'Android may stop the app while it is closed, and then you are not checked in. Tap Allow so it keeps running.',
+        severity: 'warning',
+        action: 'battery',
+      });
+    }
   }
 
   if (status) {
@@ -130,7 +151,12 @@ export function findProblems(
   return problems;
 }
 
-/** Problems worth a local notification (spec: Bluetooth off or permissions missing). */
+/**
+ * Problems worth a local notification (spec: Bluetooth off or permissions missing). Not "Location is off": the
+ * Android native code already notifies when the switch goes off (also while the app is closed) and clears it when on.
+ */
 export function notifiableProblems(problems: Problem[]): Problem[] {
-  return problems.filter((p) => p.severity === 'blocking' && p.action !== 'start' && p.id !== 'notifications-off');
+  return problems.filter(
+    (p) => p.severity === 'blocking' && p.action !== 'start' && p.id !== 'notifications-off' && p.id !== 'location-off',
+  );
 }

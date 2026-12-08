@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rotating Beacon Code</title>
+<meta name="claude:search" content="An explainer of how a classroom Bluetooth beacon makes a code that changes every 30 seconds, like an authenticator app's one-time code. A live instrument shows the current code on a sliding time tape, each step from clock to code as bytes, the iBeacon frame it rides in, how the server checks it, the design decisions, and test vectors computed in the page.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a technical design note for engineers and reviewers
+   IDEA a precision instrument: a time tape sliding under a fixed pointer, the code read off it like a gauge
+   PICTURE the live code readout over a tape of 30-second slots, the server's accepted window marked in orange
+   COLOUR aluminium ground, white panels, black ink, one orange pointer for the code and the accepted window
+   TYPE Geist 600 for titles and the readout, Geist for text, Geist Mono for bytes only
+   LAYOUT title across the top, instrument full width beneath; steps as text beside their bytes; stacks below 760px */
+:root{color-scheme:light dark;--bg:light-dark(#e9eaec,#141517);--panel:light-dark(#ffffff,#1d1f22);--ink:light-dark(#111214,#ecedef);--mute:light-dark(#5b5f66,#a3a7ae);--rule:light-dark(#c8cace,#363a40);--acc:light-dark(#ff4f00,#ff6a26);--win:color-mix(in srgb,var(--acc) 13%,transparent);--chip:light-dark(#f3f4f5,#26292d)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Geist,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font:600 clamp(34px,5vw,50px)/1.05 Geist,system-ui,sans-serif;letter-spacing:-.02em;margin:0 0 12px;text-wrap:balance}
+h2{font:600 clamp(24px,3vw,32px)/1.1 Geist,system-ui,sans-serif;letter-spacing:-.015em;margin:0 0 10px;text-wrap:balance}
+h3{font:600 17px/1.3 Geist,system-ui,sans-serif;margin:0 0 4px}
+p{margin:0 0 12px;max-width:68ch}
+.lead{font-size:18px;max-width:62ch}
+.mute{color:var(--mute)}
+.small{font-size:14px}
+code,.mono{font-family:"Geist Mono",ui-monospace,Menlo,monospace;font-size:.92em}
+code{overflow-wrap:anywhere}
+.panel{background:var(--panel);border:1px solid var(--rule);border-radius:10px}
+.inst{padding:clamp(16px,2.4vw,28px);margin-top:20px}
+.read{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 32px;align-items:end}
+.big{font:600 clamp(64px,11vw,124px)/.9 Geist,system-ui,sans-serif;letter-spacing:-.03em;font-variant-numeric:tabular-nums;color:var(--ink)}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(8.5em,1fr));gap:10px 24px;padding-bottom:8px}
+.facts div{border-top:1px solid var(--rule);padding-top:6px}
+.facts b{display:block;font:600 20px/1.2 "Geist Mono",monospace;white-space:nowrap}
+.facts span{font-size:13px;color:var(--mute)}
+.bar{height:4px;background:var(--chip);border-radius:2px;margin-top:6px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--acc);width:50%}
+.fig{position:relative;height:156px;margin:22px 0 6px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+svg text{paint-order:stroke;stroke:var(--panel);stroke-width:4px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 22px;font-size:13px;color:var(--mute)}
+.legend i{display:inline-block;width:14px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.ctl{display:flex;flex-wrap:wrap;gap:14px 18px;align-items:end;margin-top:18px;padding-top:18px;border-top:1px solid var(--rule)}
+label{display:grid;gap:4px;font-size:13px;color:var(--mute)}
+input{font:16px "Geist Mono",monospace;color:var(--ink);background:var(--bg);border:1px solid var(--rule);border-radius:6px;height:44px;padding:0 10px}
+input:focus-visible,button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+#room{width:7.5em}#key{width:min(36em,100%)}
+.kf{flex:1 1 22em}
+button{font:500 15px Geist,system-ui,sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--rule);border-radius:6px;height:44px;padding:0 14px;cursor:pointer}
+button:hover{border-color:var(--ink)}
+button[aria-pressed=true]{background:var(--ink);color:var(--panel);border-color:var(--ink)}
+.seg{display:flex;gap:0}.seg button{border-radius:0}.seg button:first-child{border-radius:6px 0 0 6px}.seg button:last-child{border-radius:0 6px 6px 0;border-left:0}
+.err{color:var(--acc);font-size:14px;min-height:1.4em;margin:8px 0 0}
+.note{font-size:13px;color:var(--mute);margin-top:6px}
+.steps{display:grid;gap:14px;margin-top:18px}
+.step{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.55fr);gap:12px 32px;padding:18px clamp(16px,2vw,24px);align-items:center}
+.n{display:inline-grid;place-items:center;width:26px;height:26px;border-radius:50%;background:var(--ink);color:var(--panel);font:600 13px Geist,sans-serif;margin-right:8px;vertical-align:1px}
+.bytes{display:flex;flex-wrap:wrap;gap:4px}
+.b{display:inline-grid;place-items:center;min-width:2.3em;height:2.1em;padding:0 3px;font:500 13px/1 "Geist Mono",monospace;background:var(--chip);border:1px solid var(--rule);border-radius:4px;color:var(--ink)}
+.b.r{background:var(--ink);color:var(--panel);border-color:var(--ink)}
+.b.c{background:var(--acc);border-color:var(--acc);color:#111}
+.b.q{color:var(--mute)}
+.grp{display:inline-flex;flex-direction:column;gap:5px;margin-right:10px}
+.grp>span{font-size:12.5px;color:var(--mute)}
+.eq{font:600 clamp(22px,3vw,30px)/1.2 "Geist Mono",monospace;white-space:nowrap}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px;align-items:start;margin-top:14px}
+.cells{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:4px;margin:6px 0 14px}
+.cells span{height:34px;display:grid;place-items:center;font:500 12.5px "Geist Mono",monospace;border:1px solid var(--rule);border-radius:4px;color:var(--mute)}
+.cells span.on{background:var(--win);border-color:var(--acc);color:var(--ink)}
+.acc3{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 14px}
+.acc3 div{border:1px solid var(--acc);background:var(--win);border-radius:6px;padding:6px 12px}
+.acc3 b{font:600 20px "Geist Mono",monospace;display:block}
+.acc3 span{font-size:12.5px;color:var(--mute)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th{text-align:left;font-weight:600;font-size:13px;color:var(--mute);border-bottom:1px solid var(--ink);padding:8px 10px}
+td{border-bottom:1px solid var(--rule);padding:9px 10px;vertical-align:top}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ok{color:light-dark(#0b7a3b,#5fd08f);font-weight:600;white-space:nowrap}
+.bad{color:var(--acc);font-weight:600}
+.tbl{padding:6px clamp(10px,1.6vw,18px) 10px;margin-top:14px}
+footer{font-size:14px;color:var(--mute)}
+footer li{margin:2px 0}
+@media(max-width:760px){.step,.cols{grid-template-columns:minmax(0,1fr)}.read{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--rule)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 0;text-align:right}.stack td::before{content:attr(data-l);color:var(--mute);text-align:left}.cells span{font-size:11px}}
+@media(prefers-reduced-motion:reduce){.bar i{transition:none}}
+</style>
+</head>
+<body>
+<header class="band"><div class="wrap">
+  <h1>Rotating beacon code</h1>
+  <p class="lead">Every 30 seconds the beacon and the server each compute the same 16-bit code from the room's secret key and the time. The beacon broadcasts it; the server accepts the current code and the ones either side, about a minute in all.</p>
+
+  <section class="panel inst" aria-label="Live code generator">
+    <div class="read">
+      <div>
+        <div class="small mute" id="codeLabel">Code now, room 1</div>
+        <div class="big" id="code">00000</div>
+      </div>
+      <div class="facts">
+        <div><b id="hex">0x0000</b><span>same code in hex</span></div>
+        <div><b id="slot">0</b><span>slot number</span></div>
+        <div><b id="left">30 s</b><span id="leftLabel">until the next code</span><div class="bar"><i id="barI"></i></div></div>
+        <div><b id="clock">00:00:00</b><span id="tz">local time</span></div>
+      </div>
+    </div>
+    <div class="fig" id="tape"><svg role="img" aria-label="Time tape of 30-second slots with the code for each slot; the server accepts the previous, current and next slot"></svg></div>
+    <div class="legend"><span><i style="background:var(--win);border:1px solid var(--acc)"></i>codes the server accepts at this moment</span><span><i style="background:var(--acc);width:3px"></i>now</span><span>each cell is one 30-second slot; the time under a line is when that slot starts</span></div>
+    <form class="ctl" id="ctl" autocomplete="off">
+      <label for="room">Room number<input id="room" type="number" min="0" max="65535" step="1" value="1" inputmode="numeric"></label>
+      <label class="kf" for="key">Room key, 64 hex characters (public test key)<input id="key" type="text" spellcheck="false" value="000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"></label>
+      <div class="seg" role="group" aria-label="Time"><button type="button" id="live" aria-pressed="true">Live</button><button type="button" id="fix" aria-pressed="false">Set time</button></div>
+      <label for="when">Time<input id="when" type="datetime-local" step="1" disabled></label>
+      <button type="button" id="back">−30 s</button><button type="button" id="fwd">+30 s</button>
+      <button type="button" id="vec">Load test vector</button>
+    </form>
+    <p class="err" id="err" role="status"></p>
+    <p class="note">Everything is computed in this page and nothing is sent anywhere. Use test keys only: a real room key never leaves the server and the beacon.</p>
+  </section>
+</div></header>
+
+<section class="band" style="background:var(--panel);border-block:1px solid var(--rule)"><div class="wrap">
+  <h2>Four steps turn the clock into a code</h2>
+  <p>The beacon runs these steps every time a new 30-second slot starts, and the server runs the same steps to check a phone's code. The bytes below are live for the room, key and time above.</p>
+  <div class="steps">
+    <div class="step panel" style="background:var(--bg)">
+      <div><h3><span class="n">1</span>Count the slots</h3><p class="small">Slot = Unix time in seconds ÷ 30, rounded down. It goes up by one at :00 and :30 of every minute, for everyone at once.</p></div>
+      <div><div class="eq" id="s1eq">0 ÷ 30 → 0</div><div class="note">Unix time → slot</div></div>
+    </div>
+    <div class="step panel" style="background:var(--bg)">
+      <div><h3><span class="n">2</span>Write the message</h3><p class="small">10 bytes: the room number in 2 bytes, then the slot in 8 bytes, biggest byte first. Signing the room means a code from one room never works in another.</p></div>
+      <div class="bytes" id="s2"></div>
+    </div>
+    <div class="step panel" style="background:var(--bg)">
+      <div><h3><span class="n">3</span>Sign it with the room key</h3><p class="small">HMAC-SHA256(room key, message) gives 32 bytes. Without the key nobody can work out the next ones. Staff compare keys by their fingerprint (first 8 hex of the key's SHA-256): this key's is <code id="fp">00000000</code>.</p></div>
+      <div class="bytes" id="s3"></div>
+    </div>
+    <div class="step panel" style="background:var(--bg)">
+      <div><h3><span class="n">4</span>Keep the first 2 bytes</h3><p class="small">Code = first byte × 256 + second byte: a number from 0 to 65535, the size of the iBeacon “minor” field. The other 30 bytes are thrown away.</p></div>
+      <div><div class="eq" id="s4eq">0x00 × 256 + 0x00 = 0</div></div>
+    </div>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>The code rides in the iBeacon minor field</h2>
+  <p>The beacon sends a standard 30-byte iBeacon advertisement 10 times a second. Phones read the room from “major” and the code from “minor”; the beacon swaps in the new code within 250 ms of each slot change.</p>
+  <div class="panel tbl"><div class="bytes" id="frame" style="padding:12px 0"></div></div>
+  <p class="note">The campus UUID shown is a sample. Every room broadcasts the same UUID; only major and minor differ.</p>
+</div></section>
+
+<section class="band" style="background:var(--panel);border-block:1px solid var(--rule)"><div class="wrap">
+  <h2>The server accepts three slots, or nine for a late check-in</h2>
+  <div class="cols">
+    <div>
+      <p>For a live check-in the server computes the codes for the previous, current and next slot and compares them in constant time. That tolerates a beacon or phone clock a few seconds off, and a code sent just after it changed.</p>
+      <div class="acc3" id="acc3"></div>
+      <div class="small mute">Live check-in: slots around the server's time</div>
+      <div class="cells" id="cellsLive"></div>
+      <div class="small mute">Late check-in (phone was offline): slots around when the phone heard it, if that was at most 10 minutes ago</div>
+      <div class="cells" id="cellsLate"></div>
+    </div>
+    <div>
+      <h3>Why guessing does not pay</h3>
+      <p>A guess matches at most 9 of 65,536 possible codes, about 1 in 7,300. Five wrong codes in 30 minutes lock the student out for 30 minutes. A lucky guess buys a single check-in, not a day: staying counts only with a valid code every 5 minutes.</p>
+      <h3>Why a screenshot does not pay</h3>
+      <p>A code forwarded to someone outside the room dies within about a minute, or 10 minutes if marked late, and late arrivals are flagged on the dashboard. Future codes cannot be computed without the key.</p>
+      <h3>What a delay costs</h3>
+      <p>The beacon's clock comes from each Bluetooth Sync and stays within a few seconds. An optional DS3231 clock module keeps it through power cuts; without one, the beacon stops broadcasting codes until the next Sync rather than send wrong ones.</p>
+    </div>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>Design decisions</h2>
+  <p>The scheme is TOTP, the method behind authenticator-app codes (RFC 6238), adapted to what a beacon can broadcast.</p>
+  <div class="panel tbl scroll"><table class="stack">
+    <thead><tr><th>Decision</th><th>Choice</th><th>Why</th></tr></thead>
+    <tbody>
+      <tr><td>Keyed hash</td><td>HMAC-SHA256</td><td>Standard and built into both mbedtls on the ESP32 and Node.js. TOTP's default is HMAC-SHA1.</td></tr>
+      <tr><td>Time step</td><td>30 seconds</td><td>A forwarded code dies within about a minute, yet clocks a few seconds apart still agree.</td></tr>
+      <tr><td>Code size</td><td>16 bits, first 2 bytes</td><td>The iBeacon minor field holds exactly 16 bits. Guessing is handled by the lockout, not by length.</td></tr>
+      <tr><td>Message</td><td>room (2 bytes) + slot (8 bytes), big-endian</td><td>The room is signed with the time, so codes are per room.</td></tr>
+      <tr><td>Slot width</td><td>64 bits</td><td>32-bit packing silently breaks for large times; a test vector catches it.</td></tr>
+      <tr><td>Key</td><td>32 random bytes per room</td><td>Made by the server. It reaches the beacon only sealed for that one board in a Sync package (ECDH, AES-GCM, signed). The dashboard carries it but cannot read it.</td></tr>
+      <tr><td>Accepted window</td><td>previous, current, next slot</td><td>Covers small clock differences and a code sent right after a change.</td></tr>
+      <tr><td>Comparison</td><td>constant time</td><td>Gives no timing clue about how close a guess was.</td></tr>
+      <tr><td>Clock</td><td>set by every Sync; DS3231 optional</td><td>Lands 1 to 3 seconds behind the server, well inside the window.</td></tr>
+    </tbody>
+  </table></div>
+</div></section>
+
+<section class="band" style="background:var(--panel);border-block:1px solid var(--rule)"><div class="wrap">
+  <h2>The beacon, the server and this page agree</h2>
+  <div class="cols">
+    <div>
+      <h3>Shared test vectors, computed in this page</h3>
+      <p class="small">The same vectors (<code>docs/test-vectors.json</code>) are checked by the firmware's host tests, the server tests and the reference tool. All pass as of 8 Dec 2026.</p>
+      <div class="scroll"><table class="stack" id="vt"><thead><tr><th>Vector</th><th class="num">Room</th><th class="num">Unix time</th><th class="num">Expected</th><th class="num">This page</th></tr></thead><tbody></tbody></table></div>
+    </div>
+    <div>
+      <h3>Real beacon IMS-9334, heard on 8 Dec 2026</h3>
+      <p class="small">A laptop listened to room 1's beacon for 95 seconds. Each code it broadcast equals the code the server computes from room 1's key for that slot.</p>
+      <div class="scroll"><table class="stack"><thead><tr><th class="num">Code heard</th><th>Heard (UTC)</th><th>Server's code for the slot from</th></tr></thead><tbody>
+        <tr><td class="num" data-l="Code heard">26408</td><td data-l="Heard (UTC)">10:59:21 – 10:59:32</td><td data-l="Matches slot from"><span class="ok">10:59:00</span></td></tr>
+        <tr><td class="num" data-l="Code heard">22620</td><td data-l="Heard (UTC)">10:59:35 – 11:00:02</td><td data-l="Matches slot from"><span class="ok">10:59:30</span></td></tr>
+        <tr><td class="num" data-l="Code heard">62161</td><td data-l="Heard (UTC)">11:00:03 – 11:00:32</td><td data-l="Matches slot from"><span class="ok">11:00:00</span></td></tr>
+        <tr><td class="num" data-l="Code heard">21350</td><td data-l="Heard (UTC)">11:00:33 – 11:00:55</td><td data-l="Matches slot from"><span class="ok">11:00:30</span></td></tr>
+      </tbody></table></div>
+      <p class="note">Each code changed about 3 seconds after :00 and :30, so the beacon's clock was 3 seconds behind the laptop. That day 21 phone check-ins were accepted and none had a wrong code.</p>
+    </div>
+  </div>
+</div></section>
+
+<footer class="band"><div class="wrap">
+  <p>Where it lives</p>
+  <ul>
+    <li><code>firmware/src/rotating_code.cpp</code>: the beacon's code (C++, mbedtls)</li>
+    <li><code>server/src/lib/rotatingCode.ts</code>: the server's code and check</li>
+    <li><code>tools/rotating-code/rotatingCode.mjs</code>: reference tool and vector generator</li>
+    <li><code>docs/03-beacon-firmware.md</code> §3 to §5: advertising, rotating code, time</li>
+  </ul>
+</footer>
+
+<script>
+{
+// CRYPTO-START: SHA-256, HMAC-SHA256 and the rotating code, in plain JavaScript
+const K = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+const ror = (x, n) => (x >>> n) | (x << (32 - n));
+function sha256(bytes) {
+  const len = bytes.length, total = ((len + 9 + 63) >> 6) << 6;
+  const m = new Uint8Array(total); m.set(bytes); m[len] = 0x80;
+  const dv = new DataView(m.buffer);
+  dv.setUint32(total - 8, Math.floor(len / 0x20000000)); dv.setUint32(total - 4, (len * 8) >>> 0);
+  const h = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+  const w = new Uint32Array(64);
+  for (let o = 0; o < total; o += 64) {
+    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(o + i * 4);
+    for (let i = 16; i < 64; i++) {
+      const a = w[i - 15], b = w[i - 2];
+      w[i] = (w[i - 16] + (ror(a, 7) ^ ror(a, 18) ^ (a >>> 3)) + w[i - 7] + (ror(b, 17) ^ ror(b, 19) ^ (b >>> 10))) >>> 0;
+    }
+    let [A, B, C, D, E, F, G, H] = h;
+    for (let i = 0; i < 64; i++) {
+      const t1 = (H + (ror(E, 6) ^ ror(E, 11) ^ ror(E, 25)) + ((E & F) ^ (~E & G)) + K[i] + w[i]) >>> 0;
+      const t2 = ((ror(A, 2) ^ ror(A, 13) ^ ror(A, 22)) + ((A & B) ^ (A & C) ^ (B & C))) >>> 0;
+      H = G; G = F; F = E; E = (D + t1) >>> 0; D = C; C = B; B = A; A = (t1 + t2) >>> 0;
+    }
+    [A, B, C, D, E, F, G, H].forEach((v, i) => { h[i] = (h[i] + v) >>> 0; });
+  }
+  const out = new Uint8Array(32), od = new DataView(out.buffer);
+  h.forEach((v, i) => od.setUint32(i * 4, v));
+  return out;
+}
+function hmac(key, msg) {
+  const k = new Uint8Array(64); k.set(key.length > 64 ? sha256(key) : key);
+  const inner = new Uint8Array(64 + msg.length), outer = new Uint8Array(96);
+  for (let i = 0; i < 64; i++) { inner[i] = k[i] ^ 0x36; outer[i] = k[i] ^ 0x5c; }
+  inner.set(msg, 64); outer.set(sha256(inner), 64);
+  return sha256(outer);
+}
+function message(room, slot) {
+  const m = new Uint8Array(10), hi = Math.floor(slot / 4294967296), lo = slot >>> 0;
+  m[0] = room >> 8; m[1] = room & 255;
+  for (let i = 0; i < 4; i++) { m[2 + i] = (hi >>> (24 - 8 * i)) & 255; m[6 + i] = (lo >>> (24 - 8 * i)) & 255; }
+  return m;
+}
+const keyBytes = hex => Uint8Array.from(hex.match(/../g), x => parseInt(x, 16));
+const slotOf = t => Math.floor(t / 30);
+const codeFor = (key, room, slot) => { const mac = hmac(key, message(room, slot)); return (mac[0] << 8) | mac[1]; };
+// CRYPTO-END
+
+const $ = id => document.getElementById(id);
+const hx = n => n.toString(16).padStart(2, '0');
+const TEST_KEY = '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f';
+const VECTORS = [
+  ['baseline', TEST_KEY, 1, 1700000000, 27307],
+  ['same slot, last second', TEST_KEY, 1, 1700000009, 27307],
+  ['next slot boundary', TEST_KEY, 1, 1700000010, 20400],
+  ['room byte order (0x0102)', TEST_KEY, 258, 1700000000, 4095],
+  ['max room id', TEST_KEY, 65535, 1700000000, 60587],
+  ['unix epoch', 'f'.repeat(64), 0, 0, 28600],
+  ['class start 2026-12-05 09:00 IST', '3f1c9a7e5b2d4c6e8a0b1d3f5e7c9a2b4d6f8e0a1c3b5d7f9e2a4c6b8d0f1e3a', 4660, 1796441400, 25759],
+  ['+30 s', '3f1c9a7e5b2d4c6e8a0b1d3f5e7c9a2b4d6f8e0a1c3b5d7f9e2a4c6b8d0f1e3a', 4660, 1796441430, 63308],
+  ['+60 s', '3f1c9a7e5b2d4c6e8a0b1d3f5e7c9a2b4d6f8e0a1c3b5d7f9e2a4c6b8d0f1e3a', 4660, 1796441460, 46278],
+  ['slot needs more than 32 bits', '3f1c9a7e5b2d4c6e8a0b1d3f5e7c9a2b4d6f8e0a1c3b5d7f9e2a4c6b8d0f1e3a', 4660, 128849018880, 35801],
+];
+const SAMPLE_UUID = 'b9407f30f5f8466eaff925556b57fe6d';
+
+const st = { room: 1, keyHex: TEST_KEY, key: keyBytes(TEST_KEY), live: true, fixed: 0 };
+const memo = new Map();
+const code = slot => {
+  const id = st.keyHex + '|' + st.room + '|' + slot;
+  if (!memo.has(id)) { if (memo.size > 400) memo.clear(); memo.set(id, codeFor(st.key, st.room, slot)); }
+  return memo.get(id);
+};
+const now = () => (st.live ? Date.now() / 1000 : st.fixed);
+const hms = t => new Date(t * 1000).toLocaleTimeString('en-GB', { hour12: false });
+const chips = (arr, cls) => Array.from(arr, b => `<span class="b ${cls}">${hx(b)}</span>`).join('');
+const grp = (label, html) => `<span class="grp"><span class="bytes">${html}</span><span>${label}</span></span>`;
+try { $('tz').textContent = 'time, ' + Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (e) { /* keep "local time" */ }
+
+const svg = $('tape').querySelector('svg');
+function drawTape(t) {
+  const W = svg.clientWidth, H = svg.clientHeight;
+  if (!W) return;
+  const n = W < 520 ? 5 : 7, cw = W / n, cur = slotOf(t);
+  const x = s => W / 2 + (s - t) / 30 * cw;
+  const y0 = 30, y1 = 104, fs = Math.min(20, cw / 4.2);
+  let out = `<rect x="${x((cur - 1) * 30)}" y="${y0 - 8}" width="${3 * cw}" height="${y1 - y0 + 16}" rx="6" fill="var(--win)" stroke="var(--acc)" stroke-width="1.5"/>`;
+  for (let s = cur - Math.ceil(n / 2) - 1; s <= cur + Math.ceil(n / 2) + 1; s++) {
+    const a = x(s * 30), mid = a + cw / 2, isCur = s === cur;
+    out += `<line x1="${a}" x2="${a}" y1="${y0}" y2="${y1 + 10}" stroke="var(--rule)" stroke-width="1"/>`;
+    out += `<text x="${mid}" y="${(y0 + y1) / 2 + fs / 3}" text-anchor="middle" font-family="Geist Mono, monospace" font-size="${fs}" font-weight="${isCur ? 600 : 400}" fill="${isCur ? 'var(--ink)' : 'var(--mute)'}">${code(s)}</text>`;
+    out += `<text x="${a}" y="${y1 + 26}" text-anchor="middle" font-family="Geist Mono, monospace" font-size="12" fill="var(--mute)">${hms(s * 30)}</text>`;
+  }
+  out += `<line x1="${y0 - 30}" x2="${W}" y1="${y0}" y2="${y0}" stroke="var(--rule)"/><line x1="0" x2="${W}" y1="${y1}" y2="${y1}" stroke="var(--rule)"/>`;
+  out += `<path d="M${W / 2 - 6} ${y0 - 18}h12l-6 9z" fill="var(--acc)"/><line x1="${W / 2}" x2="${W / 2}" y1="${y0 - 10}" y2="${y1 + 8}" stroke="var(--acc)" stroke-width="2.5"/>`;
+  out += `<text x="${W / 2}" y="${H - 4}" text-anchor="middle" font-size="12.5" font-weight="600" fill="var(--acc)">now ${hms(t)}</text>`;
+  svg.innerHTML = out;
+}
+
+let lastStatic = '';
+function renderStatic(t) {
+  const slot = slotOf(t), sig = st.keyHex + st.room + slot;
+  if (sig === lastStatic) return;
+  lastStatic = sig;
+  const msg = message(st.room, slot), mac = hmac(st.key, msg), c = (mac[0] << 8) | mac[1];
+  $('code').textContent = String(c);
+  $('codeLabel').textContent = 'Code now, room ' + st.room;
+  $('hex').textContent = '0x' + hx(mac[0]).toUpperCase() + hx(mac[1]).toUpperCase();
+  $('slot').textContent = String(slot);
+  $('s1eq').textContent = `${Math.floor(t)} ÷ 30 → ${slot}`;
+  $('s2').innerHTML = grp('room ' + st.room, chips(msg.slice(0, 2), 'r')) + grp('slot ' + slot, chips(msg.slice(2), ''));
+  $('s3').innerHTML = grp('first 2 bytes', chips(mac.slice(0, 2), 'c')) + grp('30 bytes not used', chips(mac.slice(2), 'q'));
+  $('s4eq').textContent = `0x${hx(mac[0])} × 256 + 0x${hx(mac[1])} = ${c}`;
+  const uuid = keyBytes(SAMPLE_UUID);
+  $('frame').innerHTML = grp('flags', chips([2, 1, 6], 'q')) + grp('Apple iBeacon header', chips([0x1a, 0xff, 0x4c, 0x00, 0x02, 0x15], 'q')) +
+    grp('campus UUID, 16 bytes', chips(uuid, '')) + grp('major = room ' + st.room, chips([st.room >> 8, st.room & 255], 'r')) +
+    grp('minor = code ' + c, chips([mac[0], mac[1]], 'c')) + grp('power at 1 m', chips([0xc5], 'q'));
+  $('acc3').innerHTML = [['previous', slot - 1], ['current', slot], ['next', slot + 1]]
+    .map(([l, s]) => `<div><b>${code(s)}</b><span>${l} · from ${hms(s * 30)}</span></div>`).join('');
+}
+
+let fpFor = '';
+function renderFingerprint() {
+  if (fpFor === st.keyHex) return;
+  fpFor = st.keyHex;
+  $('fp').textContent = Array.from(sha256(st.key).slice(0, 4), hx).join('');
+}
+
+function frame() {
+  const t = now(), into = t - slotOf(t) * 30;
+  renderStatic(t);
+  renderFingerprint();
+  $('left').textContent = st.live ? `${Math.ceil(30 - into)} s` : `${Math.floor(into)} s`;
+  $('leftLabel').textContent = st.live ? 'until the next code' : 'into this slot';
+  $('barI').style.width = (st.live ? (30 - into) / 30 * 100 : into / 30 * 100).toFixed(1) + '%';
+  $('clock').textContent = hms(t);
+  drawTape(t);
+}
+
+const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+let raf = 0, timer = 0;
+function run() {
+  cancelAnimationFrame(raf); clearInterval(timer);
+  frame();
+  if (!st.live) return;
+  if (reduce.matches) { timer = setInterval(frame, 1000); return; }
+  const loop = () => { frame(); raf = requestAnimationFrame(loop); };
+  raf = requestAnimationFrame(loop);
+}
+const tapeObserver = new ResizeObserver(() => frame());
+tapeObserver.observe($('tape'));
+
+const pad = n => String(n).padStart(2, '0');
+const localInput = t => { const d = new Date(t * 1000); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
+function setMode(live, t) {
+  st.live = live;
+  if (!live) { st.fixed = Math.floor(t ?? Date.now() / 1000); $('when').value = localInput(st.fixed); }
+  $('live').setAttribute('aria-pressed', String(live));
+  $('fix').setAttribute('aria-pressed', String(!live));
+  $('when').disabled = live;
+  run();
+}
+function readInputs() {
+  const room = Number($('room').value), keyHex = $('key').value.trim().toLowerCase();
+  const errs = [];
+  if (!Number.isInteger(room) || room < 0 || room > 65535) errs.push('Room number must be a whole number from 0 to 65535.');
+  if (!/^[0-9a-f]{64}$/.test(keyHex)) errs.push('The key must be exactly 64 hex characters (32 bytes).');
+  $('err').textContent = errs.join(' ');
+  if (errs.length) return;
+  st.room = room;
+  if (keyHex !== st.keyHex) { st.keyHex = keyHex; st.key = keyBytes(keyHex); }
+  lastStatic = '';
+  frame();
+}
+$('room').addEventListener('input', readInputs);
+$('key').addEventListener('input', readInputs);
+$('ctl').addEventListener('submit', e => e.preventDefault());
+$('live').addEventListener('click', () => setMode(true));
+$('fix').addEventListener('click', () => setMode(false, now()));
+$('when').addEventListener('change', () => { const d = new Date($('when').value); if (!isNaN(d)) { st.fixed = Math.floor(d.getTime() / 1000); lastStatic = ''; frame(); } });
+$('back').addEventListener('click', () => setMode(false, now() - 30));
+$('fwd').addEventListener('click', () => setMode(false, now() + 30));
+$('vec').addEventListener('click', () => { $('room').value = '1'; $('key').value = TEST_KEY; readInputs(); setMode(false, 1700000000); });
+reduce.addEventListener?.('change', run);
+
+$('vt').tBodies[0].innerHTML = VECTORS.map(([name, key, room, t, want]) => {
+  const got = codeFor(keyBytes(key), room, slotOf(t));
+  return `<tr><td data-l="Vector">${name}</td><td class="num" data-l="Room">${room}</td><td class="num" data-l="Unix time">${t}</td><td class="num" data-l="Expected">${want}</td><td class="num" data-l="This page"><span class="${got === want ? 'ok' : 'bad'}">${got} ${got === want ? '✓' : '✗'}</span></td></tr>`;
+}).join('');
+
+run();
+}
+</script>
+</body>
+</html>

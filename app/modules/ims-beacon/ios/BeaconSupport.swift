@@ -1,6 +1,52 @@
 import Foundation
 import Security
 
+/// Detection rules set by the server (signal limit per room, check-in interval). Mirrors `DetectionPolicy` in
+/// src/ImsBeacon.types.ts. iOS uses the room limits and the interval; the wait before checking in is Android only
+/// (iOS gives the app about 25 s in the background, too short to wait first).
+struct DetectionPolicy: Equatable {
+  var heartbeatSeconds: Int
+  var dwellSeconds: Int
+  var stayGapSeconds: Int
+  var roomMinRssi: [Int: Int]
+
+  func toJson() -> [String: Any] {
+    var rooms: [String: Int] = [:]
+    for (room, min) in roomMinRssi { rooms[String(room)] = min }
+    return ["heartbeatSeconds": heartbeatSeconds, "dwellSeconds": dwellSeconds, "stayGapSeconds": stayGapSeconds, "roomMinRssi": rooms]
+  }
+
+  static func fromJson(_ json: [String: Any]?) -> DetectionPolicy? {
+    guard let json = json else { return nil }
+    var rooms: [Int: Int] = [:]
+    for (key, value) in (json["roomMinRssi"] as? [String: Any]) ?? [:] {
+      if let room = Int(key), let min = value as? Int { rooms[room] = min }
+    }
+    return DetectionPolicy(
+      heartbeatSeconds: json["heartbeatSeconds"] as? Int ?? 0,
+      dwellSeconds: json["dwellSeconds"] as? Int ?? 0,
+      stayGapSeconds: json["stayGapSeconds"] as? Int ?? 0,
+      roomMinRssi: rooms
+    )
+  }
+
+  /// The server's reply format: { heartbeat_seconds, dwell_seconds, stay_gap_seconds, rooms: [{ room, min_rssi }] }.
+  /// A reply may cover only some rooms: those are updated, the others kept from `base`.
+  static func mergeServer(_ base: DetectionPolicy?, _ json: [String: Any]) -> DetectionPolicy {
+    var rooms = base?.roomMinRssi ?? [:]
+    for item in (json["rooms"] as? [[String: Any]]) ?? [] {
+      guard let room = item["room"] as? Int else { continue }
+      if let min = item["min_rssi"] as? Int { rooms[room] = min } else { rooms.removeValue(forKey: room) }
+    }
+    return DetectionPolicy(
+      heartbeatSeconds: json["heartbeat_seconds"] as? Int ?? base?.heartbeatSeconds ?? 0,
+      dwellSeconds: json["dwell_seconds"] as? Int ?? base?.dwellSeconds ?? 0,
+      stayGapSeconds: json["stay_gap_seconds"] as? Int ?? base?.stayGapSeconds ?? 0,
+      roomMinRssi: rooms
+    )
+  }
+}
+
 /// Persisted configuration. Mirrors `BeaconConfig` in src/ImsBeacon.types.ts.
 struct BeaconConfig: Equatable {
   static let mockApiBaseUrl = "mock"
@@ -12,6 +58,7 @@ struct BeaconConfig: Equatable {
   var userId: String
   var cooldownSeconds: Int
   var minRssi: Int
+  var policy: DetectionPolicy? = nil
 
   var isComplete: Bool { !uuid.isEmpty && !apiBaseUrl.isEmpty && !userId.isEmpty }
   var isMock: Bool { apiBaseUrl == BeaconConfig.mockApiBaseUrl }
@@ -98,7 +145,8 @@ final class BeaconStore {
       headers: headers,
       userId: defaults.string(forKey: key("userId")) ?? empty.userId,
       cooldownSeconds: defaults.object(forKey: key("cooldownSeconds")) as? Int ?? empty.cooldownSeconds,
-      minRssi: defaults.object(forKey: key("minRssi")) as? Int ?? empty.minRssi
+      minRssi: defaults.object(forKey: key("minRssi")) as? Int ?? empty.minRssi,
+      policy: DetectionPolicy.fromJson(JSON.decodeObject(defaults.data(forKey: key("policy"))))
     )
   }
 
@@ -108,6 +156,7 @@ final class BeaconStore {
     defaults.set(config.userId, forKey: key("userId"))
     defaults.set(config.cooldownSeconds, forKey: key("cooldownSeconds"))
     defaults.set(config.minRssi, forKey: key("minRssi"))
+    defaults.set(config.policy.flatMap { JSON.encode($0.toJson()) }, forKey: key("policy"))
     if let data = JSON.encode(config.headers) {
       Keychain.set(data, account: "headers")
     }
@@ -137,6 +186,22 @@ final class BeaconStore {
     var raw: [String: Double] = [:]
     for (room, date) in map { raw[String(room)] = date.timeIntervalSince1970 }
     defaults.set(raw, forKey: key("acceptedAt"))
+  }
+
+  /// The student the cooldown, lock and unsent check-ins belong to. Another student signing in starts fresh.
+  var cooldownUser: String? {
+    get { defaults.string(forKey: key("cooldownUser")) }
+    set { defaults.set(newValue, forKey: key("cooldownUser")) }
+  }
+
+  /// Check-ins heard but not delivered yet (no network), oldest first. JSON, like lastCheckin.
+  var pending: [[String: Any]] {
+    get {
+      guard let data = defaults.data(forKey: key("pendingCheckins")),
+            let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return [] }
+      return list
+    }
+    set { defaults.set(JSON.encode(newValue), forKey: key("pendingCheckins")) }
   }
 
   // Stored as JSON because the dictionaries contain NSNull, which UserDefaults rejects.
@@ -310,7 +375,28 @@ enum CheckinClient {
     result["reason"] = reason
     result["message"] = (json?["message"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? NSNull()
     result["lockedUntil"] = lockedUntil
+    // Detection rules from the server; BeaconController takes them out before the result goes to JS.
+    if let policy = payload?["policy"] as? [String: Any] { result["policy"] = policy }
     return result
+  }
+
+  /// POST {apiBaseUrl}/exits: the phone left the room. Completion: HTTP status (0 when no reply) and an error text.
+  static func postExit(baseUrl: String, headers: [String: String], body: [String: Any], completion: @escaping (Int, String?) -> Void) {
+    var trimmed = baseUrl
+    while trimmed.hasSuffix("/") { trimmed.removeLast() }
+    guard let url = URL(string: trimmed + "/exits"), let payload = JSON.encode(body) else {
+      completion(0, "Invalid server URL")
+      return
+    }
+    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+    request.httpMethod = "POST"
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.setValue("application/json", forHTTPHeaderField: "Accept")
+    for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+    request.httpBody = payload
+    URLSession.shared.dataTask(with: request) { _, response, error in
+      completion((response as? HTTPURLResponse)?.statusCode ?? 0, error?.localizedDescription)
+    }.resume()
   }
 
   private static func base(room: Int, code: Int, rssi: Int, trigger: String, status: Int, latencyMs: Int) -> [String: Any] {

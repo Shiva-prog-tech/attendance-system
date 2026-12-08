@@ -152,7 +152,7 @@ export function ThinBar({ parts, dense, label }: { parts: Part[]; dense?: boolea
   );
 }
 
-export function statusParts(t: Pick<Tally, 'present' | 'late' | 'absent' | 'excused' | 'pending'>, order: Status[] = ['present', 'late', 'excused', 'absent', 'pending']): Part[] {
+export function statusParts(t: Pick<Tally, 'present' | 'late' | 'absent' | 'excused' | 'pending'> & { partial?: number }, order: Status[] = ['present', 'late', 'partial', 'excused', 'absent', 'pending']): Part[] {
   return order.map((s) => ({
     key: s,
     label: STATUS[s].label,
@@ -276,7 +276,7 @@ export function ArrivalsChart({ bins, binSize, onTimeUntil, height = 230 }: { bi
 }
 
 // --- day-by-day stacked columns ---------------------------------------------------------------------
-const STACK: Status[] = ['present', 'late', 'excused', 'absent', 'pending'];
+const STACK: Status[] = ['present', 'late', 'partial', 'excused', 'absent', 'pending'];
 
 export function DailyChart({ days, height = 260 }: { days: (Tally & { date: string })[]; height?: number }) {
   const [ref, width] = useWidth<HTMLDivElement>();

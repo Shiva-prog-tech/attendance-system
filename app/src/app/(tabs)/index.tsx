@@ -6,7 +6,7 @@ import { Button, Card, Notice, Pill, Row, colors, styles, type Tone } from '../.
 import { formatAgo, formatClock, reasonLabel, rssiLabel } from '../../lib/format';
 import type { Problem } from '../../lib/problems';
 import type { BeaconStatus } from '../../native/beacon';
-import { openBluetoothSettings } from '../../services/permissions';
+import { openBluetoothSettings, openLocationSettings, requestBackgroundRunning } from '../../services/permissions';
 import { useBeacon } from '../../state/beacon';
 import { useSession } from '../../state/session';
 
@@ -26,6 +26,13 @@ function headline(status: BeaconStatus | null, blocking: number, now: Date): { t
     return { title: `Fix ${blocking} problem${blocking > 1 ? 's' : ''}`, detail: 'Attendance will not be recorded until they are fixed.', tone: 'bad' };
   }
   const c = status.lastCheckin;
+  if (c?.queued && c.retryUntil && Date.parse(c.retryUntil) > now.getTime()) {
+    return {
+      title: 'Saved · waiting for network',
+      detail: `No connection when you passed room ${c.room}. The phone sends it by itself until ${formatClock(c.retryUntil).slice(0, 5)}.`,
+      tone: 'warn',
+    };
+  }
   if (c?.accepted && now.getTime() - Date.parse(c.at) < 2 * 60 * 60 * 1000) {
     return { title: `Checked in · room ${c.room}`, detail: `${formatClock(c.at)} (${formatAgo(c.at, now)})`, tone: 'ok' };
   }
@@ -74,6 +81,10 @@ export default function StatusScreen() {
         return <Button label="Fix permissions" kind="secondary" onPress={() => router.push('/permissions')} />;
       case 'bluetooth':
         return <Button label="Open Bluetooth settings" kind="secondary" onPress={openBluetoothSettings} />;
+      case 'location':
+        return <Button label="Open Location settings" kind="secondary" onPress={openLocationSettings} />;
+      case 'battery':
+        return <Button label="Allow" kind="secondary" busy={busy === 'battery'} onPress={() => act('battery', requestBackgroundRunning)} />;
       case 'start':
         return <Button label="Start detection" kind="secondary" busy={busy === 'start'} onPress={() => act('start', start)} />;
       case 'signin':
@@ -140,7 +151,12 @@ export default function StatusScreen() {
             <Row label="Trigger" value={checkin.trigger} />
             <Row label="Time" value={`${formatClock(checkin.at)} · ${formatAgo(checkin.at, now)}`} mono />
             <Row label="Latency" value={checkin.mock ? 'mock' : `${checkin.latencyMs} ms (HTTP ${checkin.httpStatus || '—'})`} mono />
+            {checkin.delayed ? <Row label="Sent" value="Later (kept while offline)" /> : null}
+            {status?.pendingCheckins ? <Row label="Waiting to send" value={String(status.pendingCheckins)} tone="warn" /> : null}
             {checkin.message ? <Text style={styles.hint}>{checkin.message}</Text> : null}
+            {checkin.queued && checkin.retryUntil ? (
+              <Text style={styles.hint}>Kept on the phone and sent again automatically until {formatClock(checkin.retryUntil).slice(0, 5)}.</Text>
+            ) : null}
           </>
         ) : (
           <Text style={styles.p}>No check-in sent yet.</Text>
@@ -160,9 +176,15 @@ export default function StatusScreen() {
           label="Location"
           {...yesNo(location === 'always', ios ? 'Always' : 'All the time', location === 'whenInUse' ? 'Only while using' : location)}
         />
+        {status?.locationServices !== undefined ? (
+          <Row label="Location switch" {...yesNo(status.locationServices, 'On', 'Off')} />
+        ) : null}
         <Row label="Precise location" {...yesNo(status?.preciseLocation === true, 'On', 'Off')} />
         {!ios ? <Row label="Nearby devices" {...yesNo(status?.scanPermission !== 'denied', 'Allowed', 'Not allowed')} /> : null}
         <Row label="Notifications" {...yesNo(permissions?.notifications === 'granted', 'Allowed', 'Off')} />
+        {status?.batteryUnrestricted !== undefined ? (
+          <Row label="Runs when closed" {...yesNo(status.batteryUnrestricted, 'Yes', 'Battery saving may stop it')} />
+        ) : null}
         <Row label="Detection" {...yesNo(status?.enabled === true && status.monitoring, 'Running', status?.enabled ? 'Starting / blocked' : 'Stopped')} />
         <Row label="Region" value={status?.regionState ?? '—'} tone={status?.regionState === 'inside' ? 'ok' : undefined} />
       </Card>

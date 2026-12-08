@@ -11,6 +11,12 @@ UUID=campus, major=room,        detects, picks the strongest          checks HMA
 minor=HMAC code / 30 s          beacon, posts, logs                   rate-limits, stores, exports
 ```
 
+**Setting up a beacon needs no cable and no typing.** Staff press **Sync** on the dashboard's Gates page near the
+beacon and pick its name (`IMS-7F3A`) from the browser's Bluetooth list (Chrome or Edge). The server sends the room,
+room key and time sealed for that one beacon, so the dashboard never sees the key. A DS3231 clock module keeps the
+time through power cuts. USB is only needed once, at a desk, to flash the firmware. Details:
+[docs/03 §6](docs/03-beacon-firmware.md#6-bluetooth-sync-no-cable-nothing-to-type).
+
 **Proof of concept (now):** `server/` stands in for the CRM module, with its own new MongoDB database, and
 `dashboard/` shows staff who is present, late and absent, live, as students walk through the gate. See
 [docs/07](docs/07-poc-server-and-dashboard.md). To run it on a server, so phones connect from anywhere:
@@ -29,12 +35,12 @@ minor=HMAC code / 30 s          beacon, posts, logs                   rate-limit
 | [render.yaml](render.yaml), [dashboard/vercel.json](dashboard/vercel.json) | Render Blueprint for the server; Vercel config that forwards `/api` to Render |
 | [Dockerfile](Dockerfile), [docker-compose.yml](docker-compose.yml), [.env.example](.env.example) | Server image (API + built dashboard) and the production stack |
 | [docs/test-vectors.json](docs/test-vectors.json) | Shared test vectors for the rotating code. Firmware, app and server must all reproduce them. |
+| [docs/sync-test-vectors.json](docs/sync-test-vectors.json) | Shared test vectors for the Bluetooth Sync (made by the server's code, checked by the firmware host tests). `cd server && npm run sync-vectors` |
 | [tools/rotating-code/](tools/rotating-code) | Reference implementation of the rotating code (Node), the vector generator, and tests |
 | [app/](app) | Expo SDK 58 app with the local `ims-beacon` native module (Swift + Kotlin) |
-| [firmware/](firmware) | ESP32 beacon firmware (PlatformIO). Connect, flash and provision: [03 §8](docs/03-beacon-firmware.md#8-connect-flash-and-provision) |
+| [firmware/](firmware) | ESP32 beacon firmware (PlatformIO). Flash once by USB, then set up by Bluetooth Sync from the dashboard: [03 §6, §8](docs/03-beacon-firmware.md#6-bluetooth-sync-no-cable-nothing-to-type) |
 | [server/](server) | POC server: Express 5 + MongoDB (Mongoose 9). Phone check-ins, attendance rules, staff API, live events, demo simulator |
 | [dashboard/](dashboard) | Staff dashboard: React 19 + Vite + Tailwind 4. Today (live), Students, student page, Reports, Gates, Settings |
-| [tools/provision-beacon.ps1](tools/provision-beacon.ps1) | Windows: set up an ESP32 over USB (room, key, Wi-Fi, time) |
 | [tools/expose-server.ps1](tools/expose-server.ps1) | Windows: let phones on the same Wi-Fi reach the server inside WSL |
 | [tools/laptop-server.sh](tools/laptop-server.sh) | Laptop as the server: local server + MongoDB, reachable through the Vercel address via a Cloudflare tunnel ([09](docs/09-vercel-render.md#laptop-as-the-server-no-render-no-atlas)) |
 
@@ -107,25 +113,29 @@ cd android && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a,x86
 
 The APK allows plain `http://` so it can talk to a laptop on the local network; with an HTTPS server that is unused.
 
-## Status (2026-12-06)
+## Status (2026-12-08)
 
 | Part | State |
 |---|---|
 | Documents | 03, 04 and 06–08 are here. 01, 02 and 05 are internal and not published. |
 | Rotating code reference + vectors | Done. 5 tests pass. |
-| App: JS/TS (screens, state, permissions, alerts, log export) | Done. 35 unit tests pass. `tsc`, ESLint and `expo-doctor` (20/20) are clean. |
-| App: Android native module (Kotlin, AltBeacon) | Compiles. The release APK runs on the Android 16 emulator: mock sign-in, permissions, and detection starts (AltBeacon foreground service running). Not yet tested with a real beacon. |
-| App: iOS native module (Swift, Core Location) | Compiles: the Release build on GitHub's macOS runner succeeds (unsigned IPA, iOS 16.4+, on the app-latest release). **Not yet run on an iPhone.** |
-| ESP32 firmware | v0.1.1. 4 host tests pass, including all 10 shared vectors. Flashed and boots on an ESP32-D0WD-V3 board. **Advertising not yet confirmed with a phone.** |
-| POC server (`server/`) | Done. 17 tests pass (vectors, status rules, phone-access parsers, HTTP API against a real MongoDB, live events, staff sign-in limit). Phone login and a live-code check-in tested end to end against the running server. |
-| POC dashboard (`dashboard/`) | Done. Typecheck and build clean. Checked page by page in headless Chromium at desktop and phone sizes, with live simulated arrivals. |
+| App: JS/TS (screens, state, permissions, alerts, log export) | Done. 48 unit tests pass. `tsc` and ESLint are clean. 0.1.2 shows *Saved · waiting for network* for a kept check-in. 0.1.4 sends the phone's ID at sign-in (one phone per student) and keeps the server's detection rules (docs/04 §4). |
+| App: Android native module (Kotlin, AltBeacon) | Compiles. 0.1.2: the wait between check-ins belongs to the signed-in student (a new student on the same phone starts fresh); check-ins that fail for lack of network are kept and sent again for 9 minutes (docs/04 §4). The release APK runs on the Android 16 emulator: mock sign-in, permissions, and detection starts (AltBeacon foreground service running). 0.1.4: only readings at the room's signal limit count, a 30 s wait before the first check-in of a visit, a repeat check-in every 5 minutes while in the room, and an exit report when the room is no longer heard (docs/04 §4). Compiles; the new behaviour is checked by the server tests, not yet on a phone with the beacon. |
+| App: iOS native module (Swift, Core Location) | 0.1.1 compiles: the Release build on GitHub's macOS runner succeeds (unsigned IPA, iOS 16.4+, on the app-latest release). 0.1.2 has the same two changes as Android. 0.1.4 adds the room signal limits, the server's interval and the exit report (no wait before checking in: iOS allows about 25 s in the background); **not yet compiled** (no Mac here: the GitHub build checks it on the next push). **Not yet run on an iPhone.** |
+| ESP32 firmware | v0.2.0: Bluetooth Sync (GATT service, P-256 identity, claim on first use, factory reset with BOOT 10 s), optional DS3231 clock module; USB setup commands only in the developer build (`esp32dev-serial`). 10 host tests pass: the 10 rotating-code vectors and the 11 sync cases made by the server's code. Builds for the ESP32 (81 % of flash). **Not yet flashed on a board; advertising and Sync not yet confirmed with a phone or laptop.** (v0.1.1 was flashed and boots on an ESP32-D0WD-V3.) |
+| POC server (`server/`) | Done. 36 tests pass (time in the room and the partial status, one phone per student, too weak a signal, leaving the room, late check-ins and the check-in log, vectors, sync vectors, status rules, phone-access parsers, HTTP API against a real MongoDB, live events, staff sign-in limit, Bluetooth Sync end to end with a simulated beacon: claim, move, replace, other server, replay, forged answer). Room keys are never returned by any call. Phone login and a live-code check-in tested end to end against the running server. |
+| POC dashboard (`dashboard/`) | Done. Today page has a live *Check-in log* (every check-in, repeats, refused and late ones; pop-up for repeats can be switched off), checked in headless Chromium. Typecheck and build clean. Checked page by page in headless Chromium at desktop and phone sizes, with live simulated arrivals. Sync (Web Bluetooth) checked in headless Chromium against the real server with a simulated beacon (WebCrypto): set up, move to another gate, lost connection. Shows time in the room, who is in the room now, *Partial* days, phones waiting for approval, beacon-health warnings and each gate's range (docs/07 §4). |
 | App changes for the POC | Student ID wording, Server address accepts `192.168.1.40`, a hosted name (`attendance-system-ashen-phi.vercel.app`, https) or a full URL, clear sign-in errors, allows `http://` on the local network. v0.1.1 pre-fills the Vercel address; signs in on the Android emulator through Vercel. Typecheck, 41 tests and lint clean. |
 | Server deployment | Dockerfile + Compose (app, MongoDB, optional Caddy HTTPS). Image built and run locally; HTTPS profile not tested (needs a real domain). |
 | CRM `beacon` module | Specified in the internal document 05. Not written yet (the POC server implements the same phone API). |
 
 ## Next steps
 
-1. Run the real end-to-end check in docs/07 §3: provision the ESP32 from the Gates page, sign in on a phone, walk past it.
-2. Build and run the iOS app on an iPhone (needs a Mac or EAS Build and an Apple Developer account).
-3. Add the `beacon` module to the CRM API from 05, starting with `POST /checkins` and `/test-login`.
-4. Run test plan 1–10 (06) with real beacons and record results per device.
+1. Flash firmware 0.2.0 on the ESP32, press **Sync** from Chrome/Edge on a laptop with Bluetooth (docs/07 §3), sign in on a
+   phone, walk past it.
+2. Check that an **iPhone** still detects the beacon now that its iBeacon advertisement is connectable (test plan #1).
+   If not: alternate connectable and non-connectable windows, or use ESP32-C3/S3 boards (docs/03 §3).
+3. Fit a DS3231 clock module and check that the beacon restarts by itself after a power cut (test plan #9).
+4. Build and run the iOS app on an iPhone (needs a Mac or EAS Build and an Apple Developer account).
+5. Add the `beacon` module to the CRM API from 05, starting with `POST /checkins` and `/test-login`.
+6. Run test plan 1–10 (06) with real beacons and record results per device.

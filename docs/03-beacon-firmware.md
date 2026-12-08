@@ -1,6 +1,6 @@
 # 03 · ESP32 beacon firmware
 
-Status: implemented in [`firmware/`](../firmware) (v0.1.1: host tests pass; boots on an ESP32-D0WD-V3 board; advertising not yet confirmed with a phone) · updated 2026-12-06 · Implements the spec's Part 1. Decisions: D1, D8 in [01](01-analysis.md).
+Status: implemented in [`firmware/`](../firmware) (v0.2.0: set up by Bluetooth Sync from the dashboard, no USB in the room; 10 host tests pass, including the shared sync vectors; builds for the ESP32; **not yet run on a board or confirmed with a phone**) · updated 2026-12-07 · Implements the spec's Part 1. Decisions: D1, D8 in [01](01-analysis.md).
 
 ## 1. Hardware
 
@@ -8,7 +8,9 @@ Status: implemented in [`firmware/`](../firmware) (v0.1.1: host tests pass; boot
 |---|---|---|
 | Board | **ESP32-DevKitC with ESP32-WROOM-32E**, USB-powered | **Not ESP32-S2**: the S2 has no Bluetooth. ESP32-C3/S3 would work but are not covered here. |
 | LED | configurable GPIO, default **GPIO2** | A genuine DevKitC V4 has only a power LED. Wire an LED + 330 Ω resistor from the chosen GPIO to GND, or use a clone board that has an LED on GPIO2. |
-| Power | 5 V USB wall adapter, ≥ 500 mA | Mount out of reach. Label the unit with its room ID. |
+| Power | 5 V USB wall adapter, ≥ 500 mA | Mount out of reach. Label the unit with its name (`IMS-xxxx`) and room. |
+| Clock module (optional) | **DS3231** board with a CR2032 coin cell, I2C on GPIO21/22 | Keeps the time through power cuts, so the beacon restarts by itself (§5). Without it, press Sync after each power cut. |
+| Button | the board's **BOOT** button (GPIO0) | Held 10 s = factory reset (§6). |
 
 ## 2. Toolchain
 
@@ -34,7 +36,8 @@ Do not move to `espressif32@8.x` or later without porting: those releases ship A
 | Major | room ID (uint16), `set room` |
 | Minor | rotating code (section 4) |
 | Measured power | RSSI at 1 m, calibrated per device, `set measured` (start at −59) |
-| Type | **non-connectable** (`ADV_TYPE_NONCONN_IND`) |
+| Type | **connectable** (`ADV_IND`) while nobody is connected, so the dashboard's Sync can find it; **non-connectable** (`ADV_NONCONN_IND`) while the dashboard is connected (one connection at a time). The scan response carries the name `IMS-xxxx` and the sync service UUID (§6). **To check on an iPhone** (test plan #1): Core Location must still range a connectable iBeacon. If it does not, alternate non-connectable and connectable windows, or move to ESP32-C3/S3, which can run both advertisements at once (`BLEMultiAdvertising`). |
+| Before the first Sync | no room or key, or no clock: only a "needs a sync" advertisement (flags + sync service + name, 31 bytes). Phones ignore it. |
 | Interval | **100 ms** (`min = max = 0xA0`, in units of 0.625 ms) |
 | TX power | `set txpower` in {−12, −9, −6, −3, 0, 3, 6, 9} dBm (`ESP_PWR_LVL_N12` … `ESP_PWR_LVL_P9`), applied with `esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_ADV, …)`. Tune it so the signal covers the room but not the hallway (test plan #5). |
 
@@ -79,82 +82,123 @@ minor = (mac[0] << 8) | mac[1]
 | unix epoch (key `ff…ff`) | 0 | 0 | `00000000000000000000` | **28600** |
 | class start 2026-12-05 09:00 IST | 4660 | 1796441400 | `1234000000000391b7a4` | **25759** |
 
-## 5. Time sync
+## 5. Time
 
-1. Connect to Wi-Fi (**WPA2-PSK** only; WPA2-Enterprise/eduroam is out of scope. Ask IT for a separate network).
-2. `configTime(0, 0, ntp_server)` (UTC; the code does not depend on time zones). SNTP re-syncs on its own (default every hour).
-3. **Do not advertise until time has synced at least once.** Treat time as valid when the
-   SNTP sync callback has fired or `time(nullptr) > 1700000000`. While waiting, blink the LED at 2 Hz.
-4. After the first sync, keep advertising through Wi-Fi outages. ESP32 crystal drift is
-   about 20 ppm, under 2 s a day, well inside the ±30 s window. Show a slow blink (every 3 s)
-   while Wi-Fi is down so staff can spot it.
-5. After a power loss the RTC is lost. The beacon waits for sync again (test plan #9).
+The code depends on the time, so the beacon never broadcasts codes until its clock is set.
 
-## 6. USB provisioning (no secrets in code)
+1. **Sync sets it.** Every Sync carries the server's time in milliseconds. The beacon ends up 1 to 3 seconds
+   behind (the time the package takes to arrive), well inside the ±30 s the server accepts. The dashboard shows the
+   beacon's clock offset measured at the end of each Sync, and warns above 10 s.
+2. **A DS3231 clock module keeps it through power cuts** (optional, strongly recommended; a few hundred rupees with
+   a CR2032 coin cell). Wiring: VCC → 3V3, GND → GND, SDA → GPIO21, SCL → GPIO22 (`RTC_SDA_PIN` / `RTC_SCL_PIN`).
+   At power on the firmware reads the module and starts broadcasting straight away. Sync and NTP write the time back
+   to it. The DS3231 drifts about ±2 ppm (about 1 minute a year), so a Sync every few months keeps it well inside
+   the window. The firmware finds the module by itself; without one, nothing else changes.
+3. **Without the module, a power cut stops the beacon** until someone presses Sync again (state `WAITING_FOR_TIME`,
+   LED blinking fast, "needs a sync" advertisement). Between power cuts, ESP32 crystal drift is about 20 ppm,
+   under 2 s a day.
+4. **Wi-Fi + NTP is optional** and only available in developer builds (`set ssid`, `set pass`, `set ntp`; §6).
+   WPA2-PSK only, 2.4 GHz only.
 
-Every device runs the same firmware. Values are stored in NVS via `Preferences` (namespace `beacon`).
+## 6. Bluetooth Sync (no cable, nothing to type)
+
+Every board runs the same firmware. A board gets its room, room key and time from the dashboard: **Gates → Sync**,
+pick the beacon's name (`IMS-` + the last 4 hex digits of its MAC, e.g. `IMS-7F3A`) from the browser's Bluetooth list.
+Chrome or Edge on Windows, macOS or Android (Web Bluetooth); not iPhone browsers or Firefox.
+
+**The dashboard only carries messages; the room key never reaches it.** Layouts:
+[`sync_protocol.h`](../firmware/src/sync_protocol.h) = [`server/src/lib/beaconSync.ts`](../server/src/lib/beaconSync.ts).
+
+```
+browser                         beacon (GATT service f77c5826-16a3-4147-9904-d58b2b9f0cdb)     server
+read INFO  ──────────────────▶  128 bytes: device ID, state, key/server fingerprints, clock,
+                                fresh 16-byte nonce, the board's P-256 public key
+POST /v1/admin/beacons/prepare ───────────────────────────────────────────────────────────▶  checks it, seals:
+                                                                                             room, key, time, uuid,
+                                                                                             tx power, measured
+write PACKAGE (305 bytes) ────▶ in 20-byte pieces [offset hi][offset lo][18 bytes], then [FF FF] = commit
+                                checks: device, nonce, server, ECDSA signature, AES-GCM, values
+                                saves to NVS, sets the clock, broadcasts with the new settings
+read RESULT (64 bytes) ◀──────  status + key fingerprint + time + HMAC (only this board can make it)
+POST /v1/admin/beacons/confirm ───────────────────────────────────────────────────────────▶  verifies, records
+                                                                                             "IMS-7F3A set up"
+```
+
+| Piece | How |
+|---|---|
+| Board identity | On the first boot the board makes a P-256 key pair and keeps it in NVS namespace `identity`. The private key never leaves the board. |
+| Locked for one board | Server: new ephemeral P-256 key, ECDH with the board's public key, HKDF-SHA256 (salt = nonce, info `ims-beacon-sync-v1`) → AES-256-GCM key + RESULT MAC key. The GCM additional data covers the header bytes. |
+| Signed by the server | ECDSA P-256 / SHA-256 over the whole package. The server's key: env `BEACON_SIGNING_KEY`, else made once and kept in the database (`server_secrets`; `npm run reset` keeps it). |
+| Claim on first use | A board that was never synced trusts the first server that syncs it and stores its public key. From then on it accepts packages signed by that server only. |
+| No replay | Every connection, and every package, gets a new nonce. A package made for an earlier connection is refused (`stale_nonce`). |
+| Proof it worked | The RESULT's HMAC can only be made by the board that unlocked the package. The server also checks room, key fingerprint and nonce. |
+| One beacon per gate | Moving a beacon to another gate, or replacing a gate's beacon, asks staff to confirm first. |
+| Busy link | One connection at a time (advertising goes non-connectable). A connection is closed after 2 minutes. |
+| Move to another server | **Factory reset:** hold the BOOT button for 10 seconds (the LED flickers after 2 s). Forgets room, key, server and Wi-Fi; keeps the identity. Same as `factory-reset` over USB. |
+
+Status codes in RESULT: `ok`, `bad_format`, `wrong_device`, `stale_nonce`, `wrong_server`, `bad_signature`,
+`decrypt_failed`, `bad_values`, `save_failed` (the dashboard shows each as a plain sentence).
+Shared test vectors: [`sync-test-vectors.json`](sync-test-vectors.json) (`cd server && npm run sync-vectors`), checked
+by the server tests and the firmware host tests.
+
+**Limits:** a board that was never synced can be claimed by anyone with the protocol: mount it after its first Sync,
+or factory-reset it if a Sync is refused with `wrong_server`. Pinning the server's public key at build time would
+close this; it is not done yet. **Before production:** enable flash encryption and secure boot, otherwise anyone
+with the board can read the key from flash. Flash encryption is hard to undo, so **do not enable it on prototype boards.**
+
+### USB console
+
+Over USB (115200 baud) a normal build only answers: `show` (settings without secrets, `key_fp`, `server=` the
+claimed server's fingerprint, device name, clock source, state), `test <unix_time>` (slot, msg and minor for that
+time, to compare with the server), `factory-reset` and `reboot`.
+
+Developer build, for bench tests without the dashboard: `pio run -e esp32dev-serial -t upload`. It also accepts:
 
 | Command | Validation | Notes |
 |---|---|---|
-| `set ssid <ssid>` | 1–32 bytes | |
-| `set pass <password>` | 8–63 chars | never printed |
-| `set ntp <host>` | hostname | default `pool.ntp.org`; prefer IT's NTP server |
 | `set room <0-65535>` | uint16 | |
-| `set key <64 hex chars>` | exactly 64 hex | never printed |
+| `set key <64 hex chars>` | exactly 64 hex | never printed; echoes as `*` |
 | `set uuid <uuid>` | canonical 8-4-4-4-12 | |
-| `set txpower <dBm>` | one of the 8 levels | applied live |
+| `set txpower <dBm>` | -12 -9 -6 -3 0 3 6 9 | applied live |
 | `set measured <-100..0>` | int8 | |
-| `show` | | prints all settings **except** `key` and `pass`, which show as `set`/`not set`. Prints `key_fp` = first 8 hex chars of SHA-256(key), time-sync state, current slot and minor, firmware version. |
-| `test <unix_time>` | uint64 | prints `slot`, `msg` hex and `minor` for that time, for comparison with the server |
-| `settime <unix_time>` | > 1700000000 | **bench tests only**: sets the clock by hand when no Wi-Fi is available (`date +%s` on a PC). Not saved; lost on reboot. NTP overrides it. |
-| `reboot` | | |
+| `set ssid <ssid>` / `set pass <password>` / `set ntp <host>` | 1–32 bytes / 8–63 chars / hostname | Wi-Fi for NTP time; `reboot` to apply |
+| `settime <unix_time>` | > 1700000000 | sets the clock by hand (`date +%s` on a PC); writes the clock module if fitted |
 
-Example session:
-
-```
-> set room 4660
-ok
-> set key 3f1c9a7e5b2d4c6e8a0b1d3f5e7c9a2b4d6f8e0a1c3b5d7f9e2a4c6b8d0f1e3a
-ok
-> show
-fw=0.1.0 room=4660 uuid=… txpower=-6 measured=-59 ssid=IMS-BEACON pass=set key=set key_fp=a8336977
-time=synced 2026-12-05T03:30:12Z slot=59881380 minor=25759
-> test 1796441400
-slot=59881380 msg=1234000000000391b7a4 minor=25759
-```
-
-**Key handling:**
-* Generate per room: `openssl rand -hex 32`. Store it in AWS Secrets Manager under the room ID
-  first, then paste it into the serial terminal. Never save it to a file in a repo.
-* `key_fp` must equal the server's `keyFingerprint` for the room. This is how staff verify a
-  provisioning without seeing the key.
-* **Before production:** enable flash encryption and secure boot, otherwise anyone with the
-  board can read the key. Flash encryption is hard to undo, so **do not enable it on prototype boards.**
+`tools/provision-beacon.ps1` types these commands for you on Windows (developer build only; a normal build refuses
+them). It is a bench tool, not part of setting up a room: staff use Sync.
 
 ## 7. Firmware structure
 
 ```
 firmware/
-  platformio.ini             env esp32dev (device) and env native (host tests)
-  src/main.cpp               setup/loop, state machine: NOT_PROVISIONED → WAITING_FOR_TIME → ADVERTISING
-  src/config.{h,cpp}         Preferences load/save, validation
-  src/serial_cli.{h,cpp}     command parser
+  platformio.ini             env esp32dev (device), esp32dev-serial (developer: USB setup commands), native (host tests)
+  src/main.cpp               setup/loop, state machine: NOT_PROVISIONED → WAITING_FOR_TIME → ADVERTISING, sync, reset button
+  src/config.{h,cpp}         Preferences load/save, validation, applySync, factoryReset
+  src/device_identity.{h,cpp} device ID (MAC), name IMS-xxxx, P-256 key pair made on the first boot
+  src/ble_setup.{h,cpp}      GATT service for Sync: INFO / CONFIG / RESULT, nonce, 2-minute connection limit
+  src/sync_protocol.{h,cpp}  INFO, PACKAGE checks and unlock, RESULT (pure, unit-tested against the server's vectors)
+  src/serial_cli.{h,cpp}     USB console
   src/rotating_code.{h,cpp}  slot/msg/HMAC (pure, unit-tested)
-  src/crypto.{h,cpp}         HMAC-SHA256 / SHA-256: mbedtls on the device, OpenSSL in host tests
+  src/crypto.{h,cpp}         SHA-256, HMAC, HKDF, P-256 ECDH/ECDSA, AES-GCM: mbedtls on the device, OpenSSL in host tests
   src/ibeacon_frame.h        raw 30-byte frame (pure, unit-tested)
-  src/advertiser.{h,cpp}     BLE advertising, TX power, restart on minor change
+  src/advertiser.{h,cpp}     iBeacon (connectable + scan response) and "needs a sync" advertising, TX power
+  src/rtc_ds3231.{h,cpp}     optional battery clock module
   src/led.{h,cpp}            blink patterns
   test/test_rotating_code/   host tests; vectors.h is generated from the same cases as test-vectors.json
+  test/test_sync/            host tests; sync_vectors.h is generated by server/scripts/syncVectors.ts
 ```
 
-**LED patterns:** two quick blinks every 2 s = not provisioned (room or key missing) · 2 Hz blink =
-waiting for time, not advertising · solid on = advertising · one short flash every 3 s = advertising,
-Wi-Fi down.
+**LED patterns:** two quick blinks every 2 s = never synced (press Sync) · 2 Hz blink = clock not set (power cut
+without a clock module: press Sync) · solid on = broadcasting · one short flash every 3 s = broadcasting, Wi-Fi down
+(developer builds with Wi-Fi) · fast flicker = BOOT button held, keep holding for a factory reset.
 
 **Limits:** `time_t` is 32-bit in Arduino core 2.x, so this firmware works until 2038. The ESP32 only
 joins **2.4 GHz** Wi-Fi.
 
-## 8. Connect, flash and provision
+## 8. Flash once, then Sync
+
+USB is needed **once per board, at a desk, to install the firmware** (a new ESP32 is empty). Every board gets the
+same file; nothing per board is typed. After that the board only needs power: any 5 V USB charger.
 
 The board connects over USB: data cable, not a charge-only cable. Windows shows it as a COM port
 (CP210x or CH340 USB-to-serial chip; install the vendor driver if no COM port appears).
@@ -171,22 +215,17 @@ The board connects over USB: data cable, not a charge-only cable. Windows shows 
 
 1. Open https://espressif.github.io/esptool-js/ in Chrome or Edge. Baud 921600 → **Connect** → pick the COM port.
 2. Flash `ims-beacon-<version>-merged.bin` at address **0x0**. (Build it with `pio run`, then
-   `esptool.py --chip esp32 merge_bin` using the offsets from `pio run -t upload -v`.)
-3. Disconnect, switch to the **Console** tab at 115200 baud, press the board's EN/RST button.
-   The firmware echoes what you type (key and password as `*`) and ends lines with CR LF, so browser consoles and PuTTY display it correctly.
+   `esptool.py --chip esp32 merge_bin` using the offsets from `pio run -t upload -v`.) Flashing at 0x0 also wipes the
+   saved settings: Sync the board again afterwards.
+3. Optional: switch to the **Console** tab at 115200 baud and press EN/RST. The first lines show the name, e.g.
+   `IMS beacon firmware 0.2.0, IMS-7F3A`. Write it on a sticker on the board.
 
-**Provision** (in either serial terminal):
+**Set it up** (no cable to the laptop):
 
-```
-set room 1
-set key <64 hex chars>        # test: openssl rand -hex 32. Real rooms: the key from the server's room registry
-set ssid <2.4 GHz Wi-Fi>      # a phone hotspot works; turn on its 2.4 GHz / "maximise compatibility" option
-set pass <password>
-reboot
-show                          # expect state=ADVERTISING and a minor that changes every 30 s
-```
+1. Power the board where it will be mounted. LED: two quick blinks = waiting for its first Sync.
+2. Dashboard → **Gates** → **Sync** on the gate → **Choose beacon** → pick `IMS-7F3A` → wait about 5 seconds.
+3. The dashboard shows "IMS-7F3A is set up for <gate>"; the LED stays on. Over USB, `show` would print the same
+   `key_fp` as the Gates page.
 
-**Check it with the app:** sign in with *Detection-only (mock server)*, start detection, and hold
-the phone near the board. Status → *Last beacon* shows the room and a code that changes every 30 s.
-Mock mode accepts any key. A real server only accepts codes made with that room's key: compare
-`key_fp` in `show` with the server's fingerprint.
+**Check it with the app:** sign in, start detection and hold the phone near the board. Status → *Last beacon* shows
+the room and a code that changes every 30 s, and the check-in is accepted.

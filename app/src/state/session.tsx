@@ -3,7 +3,8 @@ import * as SecureStore from 'expo-secure-store';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import { DEFAULTS } from '../config/defaults';
-import type { Session, Settings } from '../lib/session';
+import { samePolicy, type Session, type Settings } from '../lib/session';
+import type { DetectionPolicy } from '../native/beacon';
 
 const SESSION_KEY = 'ims-attendance.session';
 const SETTINGS_KEY = 'ims-attendance.settings';
@@ -21,6 +22,8 @@ type SessionContextValue = {
   signIn(session: Session): Promise<void>;
   signOut(): Promise<void>;
   saveSettings(settings: Settings): Promise<void>;
+  /** Keep the server's newest detection rules with the session (no-op when unchanged). */
+  updatePolicy(policy: DetectionPolicy): Promise<void>;
 };
 
 const SessionContext = createContext<SessionContextValue | null>(null);
@@ -67,9 +70,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setSettings(next);
   }, []);
 
+  const updatePolicy = useCallback(
+    async (policy: DetectionPolicy) => {
+      if (!session || samePolicy(session.policy, policy)) return;
+      const next = { ...session, policy };
+      await SecureStore.setItemAsync(SESSION_KEY, JSON.stringify(next));
+      setSession(next);
+    },
+    [session],
+  );
+
   const value = useMemo(
-    () => ({ ready, session, settings, signIn, signOut, saveSettings }),
-    [ready, session, settings, signIn, signOut, saveSettings],
+    () => ({ ready, session, settings, signIn, signOut, saveSettings, updatePolicy }),
+    [ready, session, settings, signIn, signOut, saveSettings, updatePolicy],
   );
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }

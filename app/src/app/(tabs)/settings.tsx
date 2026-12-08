@@ -61,16 +61,26 @@ export default function SettingsScreen() {
           autoCapitalize="characters"
           hint="Must match `set uuid` on the beacons."
         />
-        <Field
-          label="Cooldown after an accepted check-in (seconds)"
-          value={cooldown}
-          onChangeText={(t) => {
-            setCooldown(t);
-            setSaved(false);
-          }}
-          keyboardType="number-pad"
-          hint="No new check-in for the same room within this time. Default 600."
-        />
+        {session?.policy ? (
+          <>
+            <Row label="Check-in repeats every" value={`${Math.round(session.policy.heartbeatSeconds / 60)} min (set by your centre)`} />
+            <Row label="Wait before checking in" value={`${session.policy.dwellSeconds} s in range (set by your centre)`} />
+            {Object.entries(session.policy.roomMinRssi).map(([room, min]) => (
+              <Row key={room} label={`Room ${room} needs`} value={`${min} dBm or stronger`} />
+            ))}
+          </>
+        ) : (
+          <Field
+            label="Cooldown after an accepted check-in (seconds)"
+            value={cooldown}
+            onChangeText={(t) => {
+              setCooldown(t);
+              setSaved(false);
+            }}
+            keyboardType="number-pad"
+            hint="No new check-in for the same room within this time. Default 600."
+          />
+        )}
         <Field
           label="Minimum RSSI (dBm)"
           value={minRssi}
@@ -79,7 +89,7 @@ export default function SettingsScreen() {
             setSaved(false);
           }}
           keyboardType="numbers-and-punctuation"
-          hint="Ignore weaker signals, e.g. -80 to drop the hallway. -100 turns the filter off. Tune per room (test plan #5)."
+          hint={session?.policy ? 'Your own extra limit, on top of the room limits above. -100 adds none.' : 'Ignore weaker signals, e.g. -80 to drop the hallway. -100 turns the filter off. Tune per room (test plan #5).'}
         />
         {error ? <Text style={{ color: colors.bad }}>{error}</Text> : null}
         {saved ? <Text style={{ color: colors.ok }}>Saved. Detection uses the new values now.</Text> : null}

@@ -9,6 +9,21 @@ export type ScanPermission = 'granted' | 'denied' | 'notApplicable';
 export type CheckinTrigger = 'enter' | 'ranging' | 'manual';
 export type LogType = 'ENTER' | 'EXIT' | 'STATE' | 'RANGE' | 'CHECKIN' | 'ERROR' | 'SYSTEM';
 
+/**
+ * Detection rules set by the server, so a student cannot loosen them in the app. From sign-in, GET {base}/policy and
+ * every check-in reply (the native code keeps the newest).
+ */
+export type DetectionPolicy = {
+  /** Check in again this often while in the room (seconds), so the server knows the student is still there. */
+  heartbeatSeconds: number;
+  /** Hear the beacon this long before the first check-in of a visit (seconds): walking past is not enough. */
+  dwellSeconds: number;
+  /** No check-in for this long and the server counts the student as gone (seconds). */
+  stayGapSeconds: number;
+  /** Room (iBeacon major, as a string) → weakest accepted RSSI. Rooms without a limit are left out. */
+  roomMinRssi: Record<string, number>;
+};
+
 /** Literal value of `apiBaseUrl` that disables HTTP and records simulated replies. */
 export const MOCK_API_BASE_URL = 'mock';
 
@@ -23,8 +38,10 @@ export type BeaconConfig = {
   userId: string;
   /** No new post for a room within this many seconds after an accepted check-in. */
   cooldownSeconds: number;
-  /** Readings weaker than this RSSI are ignored. -100 disables the filter. */
+  /** Readings weaker than this RSSI are ignored. -100 disables the filter. Rooms may require more (policy). */
   minRssi: number;
+  /** The server's rules; null before the first sign-in with a server that sends them. */
+  policy?: DetectionPolicy | null;
   androidNotificationTitle: string;
   androidNotificationText: string;
 };
@@ -42,7 +59,7 @@ export type CheckinResult = {
   rssi: number;
   trigger: CheckinTrigger;
   accepted: boolean;
-  /** Server reason (`ok`, `invalid_code`, `unknown_room`, `room_inactive`, `locked`), or a client one
+  /** Server reason (`ok`, `invalid_code`, `too_late`, `weak_signal`, `unknown_room`, `room_inactive`, `locked`), or a client one
    *  (`network_error`, `unauthorized`, `http_<status>`, `bad_response`, `mock`). */
   reason: string;
   httpStatus: number; // 0 for mock or network errors
@@ -51,6 +68,12 @@ export type CheckinResult = {
   mock: boolean;
   message: string | null;
   lockedUntil: string | null;
+  /** Not delivered (no network or a server error): the phone keeps it and sends it again, marked delayed. */
+  queued?: boolean;
+  /** ISO-8601: the phone gives up on the kept check-in after this (the server accepts late ones for 10 minutes). */
+  retryUntil?: string | null;
+  /** This reply is for a kept check-in sent again later. */
+  delayed?: boolean;
 };
 
 export type BeaconStatus = {
@@ -71,6 +94,12 @@ export type BeaconStatus = {
   lastBeacon: BeaconReading | null;
   lastCheckin: CheckinResult | null;
   lockedUntil: string | null;
+  /** Check-ins heard but not delivered yet, waiting for the network. */
+  pendingCheckins?: number;
+  /** Android: the Location switch in quick settings. Off hides every beacon from the app. iOS: not reported. */
+  locationServices?: boolean;
+  /** Android: battery optimisation is off for the app, so it keeps detecting while closed. iOS: not reported. */
+  batteryUnrestricted?: boolean;
 };
 
 export type LogEntry = {

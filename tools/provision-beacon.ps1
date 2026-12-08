@@ -1,6 +1,8 @@
 <#
 .SYNOPSIS
-  Provision an IMS classroom beacon (ESP32) over USB serial, without typing or pasting into a console.
+  DEVELOPMENT ONLY. Provision an IMS beacon over USB serial, without typing or pasting into a console.
+  Needs the developer firmware (pio run -e esp32dev-serial -t upload): a normal 0.2.0 build refuses 'set' and
+  'settime' over USB. Rooms are set up from the dashboard instead: Gates > Sync, over Bluetooth (docs/03 section 6).
 
 .DESCRIPTION
   Sends the same commands as docs/03-beacon-firmware.md section 6 and checks each reply.

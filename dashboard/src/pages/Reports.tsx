@@ -91,12 +91,13 @@ export function Reports() {
           <p className="text-sm font-medium text-ink-2">Attendance rate</p>
           <p className="mt-2 text-[64px] leading-none font-semibold tracking-tight text-ink">{pct(r.overall.rate)}</p>
           <p className="mt-3 text-sm text-ink-2">
-            {plural(classDays.length, 'class day')} · {plural(r.students.length, 'student')} · present and late both count
+            {plural(classDays.length, 'class day')} · {plural(r.students.length, 'student')} · present and late both count, partial does not
           </p>
           <dl className="mt-6 grid grid-cols-2 gap-3">
             <Stat label="Average in per day" value={avgIn} />
             <Stat label="Late arrivals" value={r.overall.late} status="late" />
             <Stat label="Absences" value={r.overall.absent} status="absent" />
+            {r.overall.partial > 0 && <Stat label="Partial days (left early)" value={r.overall.partial} status="partial" />}
             <Stat label="Excused days" value={r.overall.excused} status="excused" />
           </dl>
         </section>
@@ -119,7 +120,7 @@ export function Reports() {
           <div className="px-5 pt-4 pb-5">
             {view === 'chart' ? (
               <>
-                <Legend items={(['present', 'late', 'excused', 'absent', 'pending'] as Status[]).filter((s) => r.overall[s as 'present'] > 0).map((s) => ({ label: STATUS[s].label, color: STATUS[s].color }))} />
+                <Legend items={(['present', 'late', 'partial', 'excused', 'absent', 'pending'] as Status[]).filter((s) => r.overall[s as 'present'] > 0).map((s) => ({ label: STATUS[s].label, color: STATUS[s].color }))} />
                 <div className="mt-2">
                   <DailyChart days={r.days} />
                 </div>
@@ -130,7 +131,7 @@ export function Reports() {
                   <thead className="sticky top-0 bg-[#fafafa] text-left text-xs text-ink-2">
                     <tr>
                       <th className="px-3 py-2 font-medium">Day</th>
-                      {(['present', 'late', 'absent', 'excused'] as const).map((s) => (
+                      {(['present', 'late', 'partial', 'absent', 'excused'] as const).map((s) => (
                         <th key={s} className="px-3 py-2 text-right font-medium">
                           {STATUS[s].label}
                         </th>
@@ -144,6 +145,7 @@ export function Reports() {
                         <td className="px-3 py-1.5">{fmtDate(d.date)}</td>
                         <td className="px-3 py-1.5 text-right">{d.present}</td>
                         <td className="px-3 py-1.5 text-right">{d.late}</td>
+                        <td className="px-3 py-1.5 text-right">{d.partial}</td>
                         <td className="px-3 py-1.5 text-right">{d.absent}</td>
                         <td className="px-3 py-1.5 text-right">{d.excused}</td>
                         <td className="px-3 py-1.5 text-right font-medium">{d.total - d.off > 0 ? pct(d.rate) : 'No class'}</td>
@@ -180,7 +182,7 @@ export function Reports() {
                     Attendance <ArrowDownUp className="size-3" aria-hidden />
                   </button>
                 </th>
-                {(['present', 'late', 'absent', 'excused'] as const).map((s) => (
+                {(['present', 'late', 'partial', 'absent', 'excused'] as const).map((s) => (
                   <th key={s} className="px-3 py-2.5 text-right font-medium">
                     {STATUS[s].label}
                   </th>
@@ -205,7 +207,7 @@ export function Reports() {
                       <div className="flex items-center gap-3">
                         <span className="w-11 text-right font-semibold text-ink tnum">{pct(s.rate)}</span>
                         <div className="flex-1">
-                          <ThinBar parts={statusParts(s, ['present', 'late', 'excused', 'absent', 'pending'])} label={`${s.name} attendance`} />
+                          <ThinBar parts={statusParts(s, ['present', 'late', 'partial', 'excused', 'absent', 'pending'])} label={`${s.name} attendance`} />
                         </div>
                         {low && (
                           <span className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2 py-0.5 text-[11px] font-medium text-bad-text">
@@ -214,7 +216,7 @@ export function Reports() {
                         )}
                       </div>
                     </td>
-                    {(['present', 'late', 'absent', 'excused'] as const).map((k) => (
+                    {(['present', 'late', 'partial', 'absent', 'excused'] as const).map((k) => (
                       <td key={k} className="px-3 py-2.5 text-right text-ink-2 tnum">
                         {s[k]}
                       </td>

@@ -7,6 +7,7 @@ import { DEFAULTS } from '../config/defaults';
 import { MOCK_API_BASE_URL } from '../native/beacon';
 import { normalizeBaseUrl } from '../lib/session';
 import { ApiError, testLogin } from '../services/api';
+import { getDeviceIdentity } from '../services/device';
 import { useBeacon } from '../state/beacon';
 import { useSession } from '../state/session';
 
@@ -35,7 +36,7 @@ export default function SignInScreen() {
         const userId = id || 'mock-student';
         await signIn({ mode: 'mock', userId, displayName: userId, apiBaseUrl: MOCK_API_BASE_URL, token: null, expiresAt: null });
       } else {
-        await signIn(await testLogin(apiBaseUrl, id, accessCode));
+        await signIn(await testLogin(apiBaseUrl, id, accessCode, await getDeviceIdentity()));
       }
       // The protected stack switches to the tabs; the tabs layout opens the permission flow if needed.
     } catch (e) {

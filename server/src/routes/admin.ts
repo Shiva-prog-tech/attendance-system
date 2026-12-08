@@ -6,10 +6,12 @@ import { config } from '../config.js';
 import { constantTimeEquals, generateAccessCode, hashSecret, newToken, tokenHash } from '../lib/auth.js';
 import { HttpError, asyncHandler, parse, readCookie, reply } from '../lib/http.js';
 import { phoneAccess } from '../lib/phoneAccess.js';
+import { VALID_TX_POWER } from '../lib/beaconSync.js';
 import { generateKey, keyFingerprint } from '../lib/rotatingCode.js';
-import { addDays, dateKey, isDateKey, parseHHMM } from '../lib/time.js';
+import { addDays, dateKey, dayBounds, isDateKey, parseHHMM } from '../lib/time.js';
 import { Attendance, Checkin, Gate, Session, Settings, Student } from '../models/index.js';
-import { dayView, rangeReport, studentProfile, toCsv } from '../services/attendance.js';
+import { dayView, gateNames, rangeReport, studentProfile, toCsv } from '../services/attendance.js';
+import { confirmSync, gateBeaconView, prepareSync } from '../services/beaconSync.js';
 import { eventsSince, publish, subscribe } from '../services/events.js';
 import { getSettings } from '../services/settings.js';
 import { simulateArrivals, simulateCheckin } from '../services/simulate.js';
@@ -141,6 +143,52 @@ adminRouter.get(
   asyncHandler(async (req, res) => reply(res, 200, 'ok', await dayView(dayParam(req)))),
 );
 
+// Every check-in of a day, newest first, refused ones included (the Today page's check-in log).
+// ?date=YYYY-MM-DD&limit=50; "Show more" asks again with a bigger limit (at most 500).
+adminRouter.get(
+  '/checkins',
+  asyncHandler(async (req, res) => {
+    const day = dayParam(req);
+    const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 50));
+    const { start, end } = dayBounds(day);
+    const inDay = { receivedAt: { $gte: start, $lt: end } };
+    const [items, total, accepted, names] = await Promise.all([
+      Checkin.find(inDay).sort({ receivedAt: -1, _id: -1 }).limit(limit).lean(),
+      Checkin.countDocuments(inDay),
+      Checkin.countDocuments({ ...inDay, accepted: true }),
+      gateNames(),
+    ]);
+    const students = await Student.find({ studentId: { $in: [...new Set(items.map((c) => c.studentId))] } }, { studentId: 1, name: 1 }).lean();
+    const studentName = new Map(students.map((s) => [s.studentId, s.name]));
+    reply(res, 200, 'ok', {
+      date: day,
+      total,
+      accepted,
+      refused: total - accepted,
+      hasMore: total > items.length,
+      items: items.map((c) => ({
+        id: String(c._id),
+        at: c.receivedAt.toISOString(),
+        observedAt: c.observedAt?.toISOString() ?? null,
+        studentId: c.studentId,
+        name: studentName.get(c.studentId) ?? c.studentId,
+        roomId: c.roomId,
+        gate: names.get(c.roomId) ?? `Room ${c.roomId}`,
+        accepted: c.accepted,
+        reason: c.reason,
+        firstOfDay: c.firstOfDay ?? false,
+        delayedSeconds: c.delayedSeconds ?? null,
+        rssi: c.rssi,
+        trigger: c.trigger,
+        platform: c.platform,
+        deviceModel: c.deviceModel,
+        appVersion: c.appVersion,
+        simulated: c.simulated,
+      })),
+    });
+  }),
+);
+
 // --- students ----------------------------------------------------------------
 const studentBody = z.object({
   studentId: z
@@ -206,6 +254,57 @@ adminRouter.post(
   }),
 );
 
+// --- the student's registered phone (one per student) --------------------------
+const NO_REQUEST = { id: null, platform: '', model: '', at: null, takenBy: null };
+
+// Approve the phone that asked to sign in (lost or new phone). If it was registered to another student, it is taken
+// off them. Every session of both students ends; the student signs in again on the approved phone.
+adminRouter.post(
+  '/students/:id/phone/approve',
+  asyncHandler(async (req, res) => {
+    const studentId = String(req.params.id).toUpperCase();
+    const student = await Student.findOne({ studentId });
+    if (!student) throw new HttpError(404, 'Student not found');
+    const request = student.deviceRequest;
+    if (!request?.id) throw new HttpError(409, 'There is no phone waiting for approval');
+    const others = await Student.find({ 'device.id': request.id, studentId: { $ne: studentId } }, { studentId: 1 }).lean();
+    if (others.length) {
+      await Student.updateMany({ studentId: { $in: others.map((o) => o.studentId) } }, { $set: { device: { id: null, platform: '', model: '', boundAt: null } } });
+      await Session.deleteMany({ kind: 'student', subject: { $in: others.map((o) => o.studentId) } });
+    }
+    student.device = { id: request.id, platform: request.platform ?? '', model: request.model ?? '', boundAt: new Date() };
+    student.deviceRequest = NO_REQUEST;
+    await student.save();
+    await Session.deleteMany({ kind: 'student', subject: studentId });
+    publish({ type: 'change', what: 'students' });
+    const moved = others.length ? ` It was taken off ${others.map((o) => o.studentId).join(', ')}.` : '';
+    reply(res, 200, `Phone approved. ${student.name} can sign in on it now.${moved}`);
+  }),
+);
+
+adminRouter.post(
+  '/students/:id/phone/decline',
+  asyncHandler(async (req, res) => {
+    const updated = await Student.findOneAndUpdate({ studentId: String(req.params.id).toUpperCase() }, { $set: { deviceRequest: NO_REQUEST } });
+    if (!updated) throw new HttpError(404, 'Student not found');
+    publish({ type: 'change', what: 'students' });
+    reply(res, 200, 'Request declined');
+  }),
+);
+
+// Forget the registered phone: the next phone the student signs in on becomes theirs. Signs them out everywhere.
+adminRouter.delete(
+  '/students/:id/phone',
+  asyncHandler(async (req, res) => {
+    const studentId = String(req.params.id).toUpperCase();
+    const updated = await Student.findOneAndUpdate({ studentId }, { $set: { device: { id: null, platform: '', model: '', boundAt: null }, deviceRequest: NO_REQUEST } });
+    if (!updated) throw new HttpError(404, 'Student not found');
+    await Session.deleteMany({ kind: 'student', subject: studentId });
+    publish({ type: 'change', what: 'students' });
+    reply(res, 200, 'Phone removed. The next phone the student signs in on is registered.');
+  }),
+);
+
 // --- manual marks (staff always win) -----------------------------------------
 adminRouter.put(
   '/attendance/:id/:date',
@@ -229,14 +328,29 @@ adminRouter.put(
 );
 
 // --- gates / beacons ---------------------------------------------------------
-const provisionCommand = (roomId: number, keyHex: string) =>
-  `powershell -ExecutionPolicy Bypass -File provision-beacon.ps1 -Room ${roomId} -Key ${keyHex} -SetTime`;
+// Room keys never leave the server: beacons get them sealed, by Bluetooth Sync (POST /beacons/prepare + /confirm).
+
+/** Signal of accepted check-ins in the last 7 days, per gate: what staff need to choose a minimum. */
+async function signalStats(): Promise<Map<number, { count: number; weakest: number; p10: number; median: number; strongest: number }>> {
+  const rows = await Checkin.aggregate<{ _id: number; rssi: number[] }>([
+    { $match: { accepted: true, simulated: { $ne: true }, rssi: { $ne: null }, receivedAt: { $gte: new Date(Date.now() - 7 * 24 * 3600_000) } } },
+    { $sort: { receivedAt: -1 } },
+    { $group: { _id: '$roomId', rssi: { $push: '$rssi' } } },
+    { $project: { rssi: { $slice: ['$rssi', 2000] } } },
+  ]);
+  const at = (sorted: number[], q: number) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor(q * (sorted.length - 1))))]!;
+  return new Map(
+    rows.map((r) => {
+      const sorted = [...r.rssi].sort((a, b) => a - b);
+      return [r._id, { count: sorted.length, weakest: sorted[0]!, p10: at(sorted, 0.1), median: at(sorted, 0.5), strongest: sorted.at(-1)! }];
+    }),
+  );
+}
 
 adminRouter.get(
   '/gates',
   asyncHandler(async (_req, res) => {
-    const view = await dayView(dateKey(new Date()));
-    const gates = await Gate.find().sort({ roomId: 1 }).lean();
+    const [view, gates, signals] = await Promise.all([dayView(dateKey(new Date())), Gate.find().sort({ roomId: 1 }).lean(), signalStats()]);
     reply(
       res,
       200,
@@ -251,8 +365,14 @@ adminRouter.get(
           active: g.active,
           keyFingerprint: g.keyFingerprint,
           keyIssued: Boolean(g.keyIssuedAt),
+          beacon: gateBeaconView(g.beacon),
           lastCheckinAt: g.lastCheckinAt?.toISOString() ?? null,
           checkinsToday: today?.checkinsToday ?? 0,
+          inRoomNow: today?.inRoomNow ?? 0,
+          health: today?.health ?? null,
+          minRssi: g.minRssi ?? null,
+          txPower: g.txPower ?? null,
+          signal: signals.get(g.roomId) ?? null,
         };
       }),
     );
@@ -277,10 +397,10 @@ adminRouter.post(
     }
     if (await Gate.exists({ roomId })) throw new HttpError(409, `Room ID ${roomId} is already used`);
     const keyHex = generateKey();
-    await Gate.create({ ...body, roomId, keyHex, keyFingerprint: keyFingerprint(keyHex), keyIssuedAt: new Date() });
+    await Gate.create({ ...body, roomId, keyHex, keyFingerprint: keyFingerprint(keyHex), keyIssuedAt: null });
     publish({ type: 'change', what: 'gates' });
-    // The key is returned once, so staff can set up the ESP32. It is never listed again.
-    reply(res, 201, 'Gate added', { roomId, keyHex, keyFingerprint: keyFingerprint(keyHex), provisionCommand: provisionCommand(roomId, keyHex) });
+    // The key stays on the server. Next step: Sync the gate's beacon from the Gates page.
+    reply(res, 201, 'Gate added', { roomId, keyFingerprint: keyFingerprint(keyHex) });
   }),
 );
 
@@ -293,6 +413,15 @@ adminRouter.patch(
         kind: z.enum(['gate', 'classroom']).optional(),
         location: z.string().trim().max(80).optional(),
         active: z.boolean().optional(),
+        // weakest signal accepted from phones; null: any
+        minRssi: z.number().int().min(-110).max(-30).nullable().optional(),
+        // beacon transmit power at the next Sync; null: keep the beacon's
+        txPower: z
+          .number()
+          .int()
+          .refine((v) => (VALID_TX_POWER as readonly number[]).includes(v), `one of ${VALID_TX_POWER.join(', ')}`)
+          .nullable()
+          .optional(),
       }),
       req.body,
     );
@@ -303,20 +432,30 @@ adminRouter.patch(
   }),
 );
 
+// Bluetooth Sync, step 1: the dashboard read the beacon's INFO; answer with the sealed package for this gate.
+// confirm: true moves a beacon from another gate, or replaces this gate's beacon, after staff agreed.
 adminRouter.post(
-  '/gates/:roomId/new-key',
+  '/beacons/prepare',
   asyncHandler(async (req, res) => {
-    const roomId = Number(req.params.roomId);
-    const keyHex = generateKey();
-    const updated = await Gate.findOneAndUpdate({ roomId }, { $set: { keyHex, keyFingerprint: keyFingerprint(keyHex), keyIssuedAt: new Date() } });
-    if (!updated) throw new HttpError(404, 'Gate not found');
-    publish({ type: 'change', what: 'gates' });
-    reply(res, 200, 'New key created. Set up the beacon again with it.', {
-      roomId,
-      keyHex,
-      keyFingerprint: keyFingerprint(keyHex),
-      provisionCommand: provisionCommand(roomId, keyHex),
-    });
+    const body = parse(
+      z.object({
+        roomId: z.number().int().min(0).max(65535),
+        info: z.string().regex(/^[0-9a-fA-F]+$/).max(1024),
+        confirm: z.boolean().default(false),
+      }),
+      req.body,
+    );
+    reply(res, 200, 'ok', await prepareSync({ infoHex: body.info, roomId: body.roomId, confirm: body.confirm, admin: req.admin ?? '' }));
+  }),
+);
+
+// Bluetooth Sync, step 2: the beacon's RESULT. Checked, then the gate records its beacon as set up.
+adminRouter.post(
+  '/beacons/confirm',
+  asyncHandler(async (req, res) => {
+    const body = parse(z.object({ syncId: z.string().min(1).max(40), result: z.string().regex(/^[0-9a-fA-F]+$/).max(256) }), req.body);
+    const done = await confirmSync({ syncId: body.syncId, resultHex: body.result });
+    reply(res, 200, `${done.beacon.name} is set up for ${done.gate}`, done);
   }),
 );
 
@@ -360,11 +499,19 @@ adminRouter.put(
         schoolName: z.string().trim().min(2).max(80),
         onTimeUntil: hhmm,
         absentAfter: hhmm,
+        startsAt: hhmm.optional(),
+        endsAt: hhmm.optional(),
+        minPresencePercent: z.number().int().min(0).max(100).optional(),
         workingDays: z.array(z.number().int().min(0).max(6)).max(7),
       }),
       req.body,
     );
     if (parseHHMM(body.absentAfter) <= parseHHMM(body.onTimeUntil)) throw new HttpError(400, '"Absent after" must be later than "On time until"');
+    const current = await getSettings();
+    const startsAt = parseHHMM(body.startsAt ?? current.startsAt);
+    const endsAt = parseHHMM(body.endsAt ?? current.endsAt);
+    if (endsAt <= startsAt) throw new HttpError(400, '"Class ends" must be later than "Class starts"');
+    if (parseHHMM(body.onTimeUntil) < startsAt) throw new HttpError(400, '"On time until" cannot be before "Class starts"');
     await Settings.findOneAndUpdate({ _id: 'rules' }, { $set: { ...body, workingDays: [...new Set(body.workingDays)].sort() } }, { upsert: true });
     publish({ type: 'change', what: 'settings' });
     reply(res, 200, 'Saved', await getSettings());

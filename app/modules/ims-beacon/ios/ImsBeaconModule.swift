@@ -1,5 +1,26 @@
 import ExpoModulesCore
 
+/// JS → native `policy` inside `configure()`. Mirrors `DetectionPolicy` in src/ImsBeacon.types.ts.
+struct DetectionPolicyRecord: Record {
+  @Field var heartbeatSeconds: Int = 0
+  @Field var dwellSeconds: Int = 0
+  @Field var stayGapSeconds: Int = 0
+  @Field var roomMinRssi: [String: Int] = [:]
+
+  func toPolicy() -> DetectionPolicy {
+    var rooms: [Int: Int] = [:]
+    for (key, value) in roomMinRssi {
+      if let room = Int(key) { rooms[room] = min(max(value, -127), 0) }
+    }
+    return DetectionPolicy(
+      heartbeatSeconds: min(max(heartbeatSeconds, 0), 3600),
+      dwellSeconds: min(max(dwellSeconds, 0), 600),
+      stayGapSeconds: min(max(stayGapSeconds, 0), 7200),
+      roomMinRssi: rooms
+    )
+  }
+}
+
 /// JS → native argument of `configure()`. Mirrors `BeaconConfig` in src/ImsBeacon.types.ts.
 struct BeaconConfigRecord: Record {
   @Field var uuid: String = ""
@@ -10,6 +31,7 @@ struct BeaconConfigRecord: Record {
   @Field var minRssi: Int = -100
   @Field var androidNotificationTitle: String = ""
   @Field var androidNotificationText: String = ""
+  @Field var policy: DetectionPolicyRecord? = nil
 
   func toConfig() -> BeaconConfig {
     BeaconConfig(
@@ -18,7 +40,8 @@ struct BeaconConfigRecord: Record {
       headers: headers,
       userId: userId.trimmingCharacters(in: .whitespacesAndNewlines),
       cooldownSeconds: min(max(cooldownSeconds, 0), 24 * 3600),
-      minRssi: min(max(minRssi, -127), 0)
+      minRssi: min(max(minRssi, -127), 0),
+      policy: policy?.toPolicy()
     )
   }
 }

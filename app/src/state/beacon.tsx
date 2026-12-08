@@ -6,6 +6,7 @@ import { findProblems, notifiableProblems, type PermissionSnapshot, type Problem
 import { buildNativeConfig, signedOutNativeConfig } from '../lib/session';
 import { ImsBeacon, type BeaconStatus, type LogEntry } from '../native/beacon';
 import { notifyProblems } from '../services/alerts';
+import { fetchPolicy } from '../services/api';
 import { canStartDetection, getPermissionSnapshot } from '../services/permissions';
 import { useSession } from './session';
 
@@ -31,7 +32,7 @@ type BeaconContextValue = {
 const BeaconContext = createContext<BeaconContextValue | null>(null);
 
 export function BeaconProvider({ children }: { children: ReactNode }) {
-  const { ready, session, settings } = useSession();
+  const { ready, session, settings, updatePolicy } = useSession();
   const [status, setStatus] = useState<BeaconStatus | null>(null);
   const [permissions, setPermissions] = useState<PermissionSnapshot | null>(null);
   const [log, setLog] = useState<LogEntry[]>([]);
@@ -96,13 +97,30 @@ export function BeaconProvider({ children }: { children: ReactNode }) {
     };
   }, [ready, session, settings, refresh]);
 
+  // The server's detection rules (signal limit per room, check-in interval) can change on the dashboard: fetch them when
+  // the app starts and comes back. Check-in replies also carry them, but a phone that filters on an old, stricter limit
+  // would never send one.
+  const sessionKey = session?.mode === 'test' ? `${session.apiBaseUrl}|${session.token}` : null;
+  const syncPolicy = useCallback(async () => {
+    if (!session || session.mode !== 'test') return;
+    const policy = await fetchPolicy(session);
+    if (policy) await updatePolicy(policy);
+  }, [session, updatePolicy]);
+  useEffect(() => {
+    if (ready && sessionKey) void syncPolicy();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, sessionKey]);
+
   // Re-check when the app comes back (permissions may have changed in Settings).
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void refresh();
+      if (state === 'active') {
+        void refresh();
+        void syncPolicy();
+      }
     });
     return () => sub.remove();
-  }, [refresh]);
+  }, [refresh, syncPolicy]);
 
   const problems = useMemo(
     () => (session ? findProblems(status, permissions, Platform.OS === 'ios' ? 'ios' : 'android') : []),

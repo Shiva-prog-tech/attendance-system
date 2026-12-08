@@ -3,13 +3,16 @@
 #include <Arduino.h>
 
 #include "rotating_code.h"
+#include "sync_protocol.h"
 
-// Settings provisioned over USB serial and kept in NVS (Preferences namespace "beacon"). docs/03 §6.
+// Settings kept in NVS (Preferences namespace "beacon"). docs/03 §6.
+// They arrive by Bluetooth Sync from the dashboard (applySync). Developer builds (env esp32dev-serial) can also
+// type them over USB.
 //
 // IN SIMPLE WORDS
 //   NVS is a small "settings" area of the flash chip, separate from the program. Settings saved there survive
-//   power off and restarts. Flashing the merged .bin at address 0x0 wipes this area too, so run
-//   provision-beacon.ps1 again after every flash.
+//   power off and restarts. Flashing the merged .bin at address 0x0 wipes this area too, so press Sync on the
+//   dashboard again after every flash.
 struct BeaconConfig {
   String ssid;                     // Wi-Fi name (2.4 GHz), used only to get the time
   String pass;  // never printed
@@ -21,7 +24,8 @@ struct BeaconConfig {
   uint8_t uuid[16] = {0};          // campus ID; the app listens only for this UUID
   int8_t txPower = -6;             // radio strength in dBm: higher reaches further
   int8_t measured = -59;           // expected signal strength at 1 m, lets phones estimate distance
-
+  bool claimed = false;            // synced before: from now on only packages signed by serverKey are accepted
+  uint8_t serverKey[beaconsync::kPublicKeyLen] = {0};
 
   // The beacon may broadcast only when it knows its room and its secret key.
   bool readyToAdvertise() const { return hasRoom && hasKey; }
@@ -44,6 +48,14 @@ const char* setKey(BeaconConfig& c, const String& v);
 const char* setUuid(BeaconConfig& c, const String& v);
 const char* setTxPower(BeaconConfig& c, const String& v);
 const char* setMeasured(BeaconConfig& c, const String& v);
+
+// Saves everything one Bluetooth sync brings, and claims the beacon for that server on the first sync.
+// Returns false if the flash write fails.
+bool applySync(BeaconConfig& c, const beaconsync::Settings& s, const uint8_t serverKey[beaconsync::kPublicKeyLen]);
+
+// Factory reset (BOOT button held 10 s): forgets room, key, server, Wi-Fi and radio settings.
+// The board's identity (device_identity.cpp) is kept.
+void factoryReset();
 
 bool parseUuid(const char* s, uint8_t out[16]);
 void formatUuid(const uint8_t in[16], char out[37]);

@@ -49,6 +49,8 @@ void load(BeaconConfig& c) {
   c.txPower = isValidTxPower(tx) ? tx : -6;
   const int8_t measured = prefs.isKey("measured") ? prefs.getChar("measured", -59) : -59;
   c.measured = (measured >= -100 && measured <= 0) ? measured : -59;
+  c.claimed = prefs.isKey("srvkey") && prefs.getBytesLength("srvkey") == beaconsync::kPublicKeyLen &&
+              prefs.getBytes("srvkey", c.serverKey, beaconsync::kPublicKeyLen) == beaconsync::kPublicKeyLen;
   prefs.end();
 }
 
@@ -136,6 +138,36 @@ const char* setMeasured(BeaconConfig& c, const String& v) {
   prefs.end();
   c.measured = static_cast<int8_t>(measured);
   return nullptr;
+}
+
+bool applySync(BeaconConfig& c, const beaconsync::Settings& s, const uint8_t serverKey[beaconsync::kPublicKeyLen]) {
+  char uuid[37];
+  formatUuid(s.uuid, uuid);
+  openRw();
+  bool ok = prefs.putInt("room", static_cast<int32_t>(s.room)) > 0 &&
+            prefs.putBytes("key", s.key, rc::kKeyLen) == rc::kKeyLen && prefs.putString("uuid", uuid) > 0 &&
+            prefs.putChar("txpower", s.txPower) > 0 && prefs.putChar("measured", s.measured) > 0;
+  if (ok && !c.claimed) ok = prefs.putBytes("srvkey", serverKey, beaconsync::kPublicKeyLen) == beaconsync::kPublicKeyLen;
+  prefs.end();
+  if (!ok) return false;
+  c.room = s.room;
+  c.hasRoom = true;
+  memcpy(c.key, s.key, rc::kKeyLen);
+  c.hasKey = true;
+  memcpy(c.uuid, s.uuid, sizeof c.uuid);
+  c.txPower = s.txPower;
+  c.measured = s.measured;
+  if (!c.claimed) {
+    memcpy(c.serverKey, serverKey, beaconsync::kPublicKeyLen);
+    c.claimed = true;
+  }
+  return true;
+}
+
+void factoryReset() {
+  openRw();
+  prefs.clear();
+  prefs.end();
 }
 
 bool parseUuid(const char* s, uint8_t out[16]) {

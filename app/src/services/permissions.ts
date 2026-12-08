@@ -59,7 +59,19 @@ export async function getPermissionSnapshot(status: BeaconStatus | null): Promis
     bluetoothScan: scan,
     bluetoothStatus: bluetoothStatusState(status),
     notifications: fromExpo(notif),
+    backgroundRunning: backgroundRunningState(status),
   };
+}
+
+function backgroundRunningState(status: BeaconStatus | null): PermState {
+  if (Platform.OS !== 'android' || status?.batteryUnrestricted === undefined) return 'notApplicable';
+  return status.batteryUnrestricted ? 'granted' : 'denied';
+}
+
+/** Android: the system question "let IMS Attendance run in the background?" (battery optimisation off). */
+export async function requestBackgroundRunning(): Promise<void> {
+  if (Platform.OS !== 'android' || !ImsBeacon?.requestIgnoreBatteryOptimizations) return;
+  await ImsBeacon.requestIgnoreBatteryOptimizations();
 }
 
 export async function requestLocationForeground(): Promise<PermState> {
@@ -112,6 +124,15 @@ export function openBluetoothSettings(): void {
   }
 }
 
+/** Opens the system Location settings (the switch itself is in quick settings). */
+export function openLocationSettings(): void {
+  if (Platform.OS === 'android') {
+    Linking.sendIntent('android.settings.LOCATION_SOURCE_SETTINGS').catch(() => Linking.openSettings());
+  } else {
+    void Linking.openSettings();
+  }
+}
+
 /** Minimum needed before native `start()` succeeds. */
 export function canStartDetection(p: PermissionSnapshot): boolean {
   return (
@@ -126,6 +147,7 @@ export function allRequiredGranted(p: PermissionSnapshot): boolean {
     canStartDetection(p) &&
     p.locationBackground === 'granted' &&
     p.preciseLocation &&
-    (Platform.OS === 'ios' || p.notifications === 'granted')
+    (Platform.OS === 'ios' || p.notifications === 'granted') &&
+    p.backgroundRunning !== 'denied'
   );
 }

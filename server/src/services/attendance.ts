@@ -1,7 +1,8 @@
 import { resolveStatus, tally, type Rules, type Status } from '../lib/attendanceStatus.js';
+import { recordPresence, stayEnd, type Presence, type Stay } from '../lib/presence.js';
 import { addDays, dateKey, dateRange, dayBounds, formatHHMM, minutesOfDay } from '../lib/time.js';
 import { Attendance, Checkin, Gate, Student } from '../models/index.js';
-import { getRules, getSettings } from './settings.js';
+import { getRules, getSettings, toRules } from './settings.js';
 
 type Lean<T> = T & { _id: unknown };
 interface StudentLite {
@@ -19,6 +20,8 @@ interface AttendanceLite {
   lastSeenAt?: Date | null;
   firstRoomId?: number | null;
   checkinCount?: number | null;
+  firstDelayedSeconds?: number | null;
+  stays?: Stay[] | null;
   manualStatus?: 'present' | 'absent' | 'excused' | null;
   manualNote?: string | null;
   manualBy?: string | null;
@@ -26,11 +29,35 @@ interface AttendanceLite {
 }
 
 function statusFor(student: StudentLite, record: AttendanceLite | undefined, day: string, now: Date, rules: Rules) {
-  if (day < student.enrolledOn) return { status: 'off' as Status, source: 'auto' as const };
-  return resolveStatus(record, day, now, rules);
+  const presence = recordPresence(record, day, now, rules);
+  if (day < student.enrolledOn) return { status: 'off' as Status, source: 'auto' as const, presence };
+  return { ...resolveStatus(record, day, now, rules, presence), presence };
 }
 
-async function gateNames(): Promise<Map<number, string>> {
+/** Time in the room as the dashboard shows it. null: a day recorded before stays existed. */
+function presenceView(presence: Presence | null, record: AttendanceLite | undefined, now: Date, names: Map<number, string>) {
+  if (!presence) return null;
+  return {
+    minutes: presence.minutes,
+    requiredMinutes: presence.requiredMinutes,
+    inRoom: presence.inRoom,
+    leftAt: presence.leftAt?.toISOString() ?? null,
+    room: presence.roomId != null ? names.get(presence.roomId) ?? `Room ${presence.roomId}` : null,
+    stays: (record?.stays ?? []).map((st) => {
+      const { end, ongoing } = stayEnd(st, now);
+      return { from: st.from.toISOString(), to: end.toISOString(), ongoing, roomId: st.roomId, room: names.get(st.roomId) ?? `Room ${st.roomId}`, reportedExit: Boolean(st.closed) };
+    }),
+  };
+}
+
+/** Things staff should look at on a day record. */
+function flagsFor(record: AttendanceLite | undefined): string[] {
+  const flags: string[] = [];
+  if ((record?.firstDelayedSeconds ?? 0) >= 60) flags.push('offline_arrival');
+  return flags;
+}
+
+export async function gateNames(): Promise<Map<number, string>> {
   const gates = await Gate.find({}, { roomId: 1, name: 1 }).lean();
   return new Map(gates.map((g) => [g.roomId, g.name]));
 }
@@ -40,16 +67,16 @@ async function gateNames(): Promise<Map<number, string>> {
 export async function dayView(day: string, now = new Date()) {
   const [settings, students, records, names] = await Promise.all([
     getSettings(),
-    Student.find({ active: true }).sort({ name: 1 }).lean<Lean<StudentLite>[]>(),
+    Student.find({ active: true }).sort({ name: 1 }).lean<Lean<StudentLite & { deviceRequest?: { id?: string | null; model?: string; at?: Date | null; takenBy?: string | null } }>[]>(),
     Attendance.find({ date: day }).lean<Lean<AttendanceLite>[]>(),
     gateNames(),
   ]);
-  const rules = await getRules();
+  const rules = toRules(settings);
   const byStudent = new Map(records.map((r) => [r.studentId, r]));
 
   const rows = students.map((s) => {
     const r = byStudent.get(s.studentId);
-    const { status, source } = statusFor(s, r, day, now, rules);
+    const { status, source, presence } = statusFor(s, r, day, now, rules);
     return {
       studentId: s.studentId,
       name: s.name,
@@ -60,11 +87,16 @@ export async function dayView(day: string, now = new Date()) {
       lastSeenAt: r?.lastSeenAt?.toISOString() ?? null,
       gate: r?.firstRoomId != null ? { roomId: r.firstRoomId, name: names.get(r.firstRoomId) ?? `Room ${r.firstRoomId}` } : null,
       checkinCount: r?.checkinCount ?? 0,
+      presence: presenceView(presence, r, now, names),
+      flags: flagsFor(r),
       manualNote: r?.manualNote ?? '',
       manualBy: r?.manualBy ?? '',
     };
   });
   const counted = rows.filter((r) => r.status !== 'off');
+  const phoneRequests = students
+    .filter((s) => s.deviceRequest?.id)
+    .map((s) => ({ studentId: s.studentId, name: s.name, model: s.deviceRequest!.model ?? '', at: s.deviceRequest!.at?.toISOString() ?? null, takenBy: s.deviceRequest!.takenBy ?? null }));
   const totals = tally(counted.map((r) => r.status));
 
   // Arrivals over time: first check-in of each student, in 15-minute bins lined up on the on-time cut-off
@@ -94,15 +126,46 @@ export async function dayView(day: string, now = new Date()) {
     .slice(0, 25);
 
   const { start: dayStart, end: dayEnd } = dayBounds(day);
-  const [perGate, rejected, gates] = await Promise.all([
+  const hourAgo = new Date(now.getTime() - 3600_000);
+  const [perGate, rejected, gates, wrongRecent] = await Promise.all([
     Checkin.aggregate<{ _id: number; count: number; last: Date }>([
       { $match: { receivedAt: { $gte: dayStart, $lt: dayEnd }, accepted: true } },
       { $group: { _id: '$roomId', count: { $sum: 1 }, last: { $max: '$receivedAt' } } },
     ]),
     Checkin.countDocuments({ receivedAt: { $gte: dayStart, $lt: dayEnd }, accepted: false }),
     Gate.find().sort({ roomId: 1 }).lean(),
+    // Wrong codes from several phones in the last hour, and none right: the beacon's clock is off (power cut, no
+    // clock battery) rather than one student guessing.
+    Checkin.aggregate<{ _id: number; wrong: number; students: string[]; accepted: number }>([
+      { $match: { receivedAt: { $gte: hourAgo }, simulated: { $ne: true }, reason: { $in: ['invalid_code', 'ok'] } } },
+      {
+        $group: {
+          _id: '$roomId',
+          wrong: { $sum: { $cond: [{ $eq: ['$reason', 'invalid_code'] }, 1, 0] } },
+          accepted: { $sum: { $cond: [{ $eq: ['$reason', 'ok'] }, 1, 0] } },
+          students: { $addToSet: { $cond: [{ $eq: ['$reason', 'invalid_code'] }, '$studentId', '$$REMOVE'] } },
+        },
+      },
+    ]),
   ]);
   const gateStats = new Map(perGate.map((g) => [g._id, g]));
+  const wrongStats = new Map(wrongRecent.map((g) => [g._id, g]));
+  const isToday = day === dateKey(now);
+  const classDay = rules.workingDays.includes(new Date(`${day}T12:00:00Z`).getUTCDay());
+  const expected = counted.length > 0;
+  /** Why staff should look at a gate today, or null. */
+  const gateHealth = (g: (typeof gates)[number]): { problem: 'no_beacon' | 'wrong_codes' | 'silent'; message: string } | null => {
+    if (!g.active) return null;
+    if (!g.keyIssuedAt) return { problem: 'no_beacon', message: 'No beacon set up: Sync one on the Gates page.' };
+    const w = wrongStats.get(g.roomId);
+    if (isToday && w && w.wrong >= 3 && w.students.length >= 2 && w.accepted === 0) {
+      return { problem: 'wrong_codes', message: `${w.students.length} phones got wrong codes in the last hour and none were accepted. The beacon's clock is probably wrong (power cut?): Sync it.` };
+    }
+    if (isToday && classDay && expected && minutesOfDay(now) >= rules.onTimeUntil && !gateStats.get(g.roomId)) {
+      return { problem: 'silent', message: 'No check-ins yet today. Is the beacon plugged in? If it lost power, Sync it again.' };
+    }
+    return null;
+  };
 
   return {
     date: day,
@@ -116,6 +179,8 @@ export async function dayView(day: string, now = new Date()) {
     recentArrivals,
     rows,
     rejectedCheckins: rejected,
+    phoneRequests,
+    inRoomNow: isToday ? rows.filter((r) => r.presence?.inRoom).length : 0,
     gates: gates.map((g) => ({
       roomId: g.roomId,
       name: g.name,
@@ -123,6 +188,8 @@ export async function dayView(day: string, now = new Date()) {
       active: g.active,
       checkinsToday: gateStats.get(g.roomId)?.count ?? 0,
       lastCheckinAt: g.lastCheckinAt?.toISOString() ?? null,
+      inRoomNow: isToday ? rows.filter((r) => r.presence?.inRoom && r.presence.room === (names.get(g.roomId) ?? `Room ${g.roomId}`)).length : 0,
+      health: gateHealth(g),
     })),
   };
 }
@@ -143,18 +210,23 @@ export async function studentProfile(studentId: string, days = 35, now = new Dat
   const byDay = new Map(records.map((r) => [r.date, r]));
   const history = dateRange(from, to).map((day) => {
     const r = byDay.get(day);
-    const { status, source } = statusFor(student, r, day, now, rules);
+    const { status, source, presence } = statusFor(student, r, day, now, rules);
     return {
       date: day,
       status,
       source,
       firstSeenAt: r?.firstSeenAt?.toISOString() ?? null,
       gate: r?.firstRoomId != null ? names.get(r.firstRoomId) ?? `Room ${r.firstRoomId}` : null,
+      presence: presenceView(presence, r, now, names),
+      flags: flagsFor(r),
       manualNote: r?.manualNote ?? '',
     };
   });
   const counted = history.filter((h) => h.status !== 'off');
   const lastDevice = student.lastDevice as { platform?: string; model?: string; osVersion?: string; appVersion?: string; seenAt?: Date } | undefined;
+  const device = student.device as { id?: string | null; platform?: string; model?: string; boundAt?: Date | null } | undefined;
+  const request = student.deviceRequest as { id?: string | null; platform?: string; model?: string; at?: Date | null; takenBy?: string | null } | undefined;
+  const takenByName = request?.takenBy ? (await Student.findOne({ studentId: request.takenBy }, { name: 1 }).lean())?.name ?? request.takenBy : null;
   return {
     student: {
       studentId: student.studentId,
@@ -166,6 +238,11 @@ export async function studentProfile(studentId: string, days = 35, now = new Dat
       lockedUntil: (student.lockedUntil as Date | null)?.toISOString?.() ?? null,
       lastDevice: lastDevice?.platform
         ? { ...lastDevice, seenAt: lastDevice.seenAt ? new Date(lastDevice.seenAt).toISOString() : null }
+        : null,
+      // The registered phone (never its ID) and a pending request to switch to another one.
+      phone: device?.id ? { platform: device.platform ?? '', model: device.model ?? '', since: device.boundAt?.toISOString() ?? null } : null,
+      phoneRequest: request?.id
+        ? { platform: request.platform ?? '', model: request.model ?? '', at: request.at?.toISOString() ?? null, takenBy: request.takenBy ? { studentId: request.takenBy, name: takenByName } : null }
         : null,
     },
     stats: tally(counted.map((h) => h.status)),
@@ -181,6 +258,8 @@ export async function studentProfile(studentId: string, days = 35, now = new Dat
       platform: c.platform,
       deviceModel: c.deviceModel,
       simulated: c.simulated,
+      firstOfDay: c.firstOfDay ?? false,
+      delayedSeconds: c.delayedSeconds ?? null,
     })),
   };
 }
@@ -226,6 +305,8 @@ export async function rangeReport(from: string, to: string, now = new Date()) {
       status: c.status,
       source: c.source,
       firstSeen: c.record?.firstSeenAt ? formatHHMM(minutesOfDay(c.record.firstSeenAt)) : '',
+      leftAt: c.presence?.leftAt && !c.presence.inRoom ? formatHHMM(minutesOfDay(c.presence.leftAt)) : '',
+      minutesInRoom: c.presence ? c.presence.minutes : '',
       gate: c.record?.firstRoomId != null ? names.get(c.record.firstRoomId) ?? '' : '',
       note: c.record?.manualNote ?? '',
     })),

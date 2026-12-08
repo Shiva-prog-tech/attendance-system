@@ -9,4 +9,12 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
   <uses-permission android:name="android.permission.INTERNET" />
+  <!-- Asks "let this app run in the background?": phones stop optimised apps, and Android 12+ only lets an app that is
+       not optimised restart its scanning service while it is closed. -->
+  <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+  <application>
+    <!-- BeaconController's 15-minute wake-up check: restarts detection if Android stopped the app. -->
+    <receiver android:name="expo.modules.imsbeacon.WatchdogReceiver" android:exported="false" />
+  </application>
 </manifest>

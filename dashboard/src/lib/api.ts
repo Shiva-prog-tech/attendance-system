@@ -43,5 +43,6 @@ async function request<T>(path: string, method = 'GET', body?: unknown): Promise
 
 export const api = {
   get: async <T>(path: string) => (await request<T>(path)).data,
-  send: <T = unknown>(path: string, method: 'POST' | 'PUT' | 'PATCH', body?: unknown) => request<T>(path, method, body ?? {}),
+  send: <T = unknown>(path: string, method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', body?: unknown) =>
+    request<T>(path, method, method === 'DELETE' && body === undefined ? undefined : (body ?? {})),
 };

@@ -1,6 +1,6 @@
 // Today page, until the first real check-in: the four steps from an empty database to a student marked present.
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, Check, Footprints, KeyRound, UserPlus, Wifi } from 'lucide-react';
+import { ArrowRight, Bluetooth, Check, Footprints, UserPlus, Wifi } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 
@@ -41,13 +41,13 @@ export function GetStarted({ setup }: { setup: Setup }) {
     },
     {
       done: issued.length > 0,
-      icon: KeyRound,
-      title: 'Set up the gate beacon',
-      done_: `Key created for ${issued.map((g) => g.name).join(', ')}. The ESP32 must have been set up with that command.`,
+      icon: Bluetooth,
+      title: 'Sync the gate beacon',
+      done_: `Beacon set up for ${issued.map((g) => g.name).join(', ')}.`,
       body: (
         <>
-          Plug the ESP32 into this laptop by USB. On the Gates page choose <b className="text-ink">Set up beacon</b>, then run the command it shows in
-          PowerShell from your Downloads folder (close any browser tab that is connected to the ESP32 first).
+          Power the ESP32 near the gate (any USB charger). On the Gates page press <b className="text-ink">Sync</b> and pick its name (IMS-…) from the
+          Bluetooth list. Use Chrome or Edge on a laptop or an Android phone. No cable to this computer, nothing to type.
         </>
       ),
       action: (

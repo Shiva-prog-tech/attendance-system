@@ -143,7 +143,7 @@ footer{color:var(--muted);font-size:14px}
 <header class="band top" id="one-minute">
   <div class="wrap">
     <div>
-      <div class="tag">IMS attendance proof of concept · ESP32 firmware 0.1.1</div>
+      <div class="tag">IMS attendance proof of concept · ESP32 firmware 0.2.0</div>
       <h1>How beacon attendance works</h1>
       <p style="margin-top:14px">A student walks through the gate with the app on their phone, and the dashboard marks them present. No card, no QR code, no queue.</p>
     </div>
@@ -256,38 +256,42 @@ footer{color:var(--muted);font-size:14px}
 <section class="band" id="esp32">
   <div class="wrap">
     <h2>Inside the ESP32: three states, and silent until everything is right</h2>
-    <p class="lead">The board only broadcasts when it knows its room, its secret key and the correct time. A wrong clock would mean wrong codes, so it waits rather than send them. The LED shows the state without a computer.</p>
-    <div class="states" role="img" aria-label="Firmware states: Not provisioned, then Waiting for time once room and key are saved, then Advertising once the clock is set.">
-      <div class="state"><div class="name">NOT_PROVISIONED</div><h3>Not set up</h3><p>No room or no key saved yet. Silent.</p><div class="ledrow"><span class="led np"></span>two quick blinks every 2 s</div></div>
-      <div class="trans"><span class="line"></span><span><b>room + key saved</b><br>over USB</span></div>
-      <div class="state"><div class="name">WAITING_FOR_TIME</div><h3>Waiting for the time</h3><p>Set up, but the clock still says 1970. Silent.</p><div class="ledrow"><span class="led wt"></span>fast blink, twice a second</div></div>
-      <div class="trans"><span class="line"></span><span><b>clock set</b><br>Wi-Fi time, or <code>settime</code></span></div>
-      <div class="state on"><div class="name">ADVERTISING</div><h3>Broadcasting</h3><p>Sends room + code every 100 ms; a new code every 30 s.</p><div class="ledrow"><span class="led"></span>solid on (one short flash every 3 s if Wi-Fi is down)</div></div>
+    <p class="lead">The board only broadcasts attendance codes when it knows its room, its secret key and the correct time. Until then it only announces its name (<code>IMS-xxxx</code>), so the dashboard’s Sync button can find it. A wrong clock would mean wrong codes, so it waits rather than send them. The LED shows the state without a computer.</p>
+    <div class="states" role="img" aria-label="Firmware states: Not set up until the first Sync; a Sync saves room, key and time, so the board goes straight to Advertising. Waiting for time only after a restart that lost the clock.">
+      <div class="state"><div class="name">NOT_PROVISIONED</div><h3>Not set up</h3><p>Never synced. No codes: it only announces its name, ready for Sync.</p><div class="ledrow"><span class="led np"></span>two quick blinks every 2 s</div></div>
+      <div class="trans"><span class="line"></span><span><b>Sync from the dashboard</b><br>room, key and time over Bluetooth</span></div>
+      <div class="state"><div class="name">WAITING_FOR_TIME</div><h3>Waiting for the time</h3><p>Synced, but a restart lost the clock (no clock module fitted). No codes until the next Sync.</p><div class="ledrow"><span class="led wt"></span>fast blink, twice a second</div></div>
+      <div class="trans"><span class="line"></span><span><b>clock set</b><br>by Sync, or the clock module at power on</span></div>
+      <div class="state on"><div class="name">ADVERTISING</div><h3>Broadcasting</h3><p>Sends room + code every 100 ms; a new code every 30 s.</p><div class="ledrow"><span class="led"></span>solid on</div></div>
     </div>
     <div class="loop">
-      <div class="panel"><h3><code>setup()</code> runs once at power on</h3><ol><li>Open USB serial (115200 baud)</li><li>Read saved settings from flash</li><li>Switch on Bluetooth, still silent</li><li>Connect to Wi-Fi, only to get the time</li><li>Print a summary, same as <code>show</code></li></ol></div>
-      <div class="panel"><h3><code>loop()</code> runs forever</h3><ol><li>Handle characters typed over USB</li><li>Update the LED blink</li><li>Every 250 ms, call <code>tick()</code></li><li>Rest 5 ms so Wi-Fi and Bluetooth get time</li></ol></div>
-      <div class="panel"><h3><code>tick()</code> is the brain</h3><ol><li>Note when Wi-Fi connects or drops</li><li>Once Wi-Fi is up, fetch the internet time</li><li>Pick the state from the facts</li><li>If a new 30-second window started, make the new code and broadcast it</li></ol></div>
+      <div class="panel"><h3><code>setup()</code> runs once at power on</h3><ol><li>Read saved settings from flash</li><li>Load its own key pair (made on the very first boot) and its name</li><li>Switch on Bluetooth and the Sync service</li><li>Read the time from the clock module, if one is fitted</li><li>Print a summary on the USB console, for developers</li></ol></div>
+      <div class="panel"><h3><code>loop()</code> runs forever</h3><ol><li>If the dashboard sent a Sync package: check it, save it, answer</li><li>BOOT button held 10 s? Factory reset</li><li>Update the LED blink</li><li>Every 250 ms, call <code>tick()</code></li><li>Rest 5 ms so Bluetooth gets time</li></ol></div>
+      <div class="panel"><h3><code>tick()</code> is the brain</h3><ol><li>Close a Sync connection left open over 2 minutes</li><li>Pick the state from the facts</li><li>Not ready: announce the name so Sync can find it</li><li>Ready: when a new 30-second window starts, make the new code and broadcast it</li></ol></div>
     </div>
   </div>
 </section>
 
 <section class="band" id="files">
   <div class="wrap">
-    <h2>The firmware files: seven parts, one job each</h2>
-    <p class="lead">All in <code>firmware/src/</code>, about 1,000 lines of C++ for the Arduino framework on ESP32. The code has plain-language comments: start with the top of <code>main.cpp</code>.</p>
+    <h2>The firmware files: one job each</h2>
+    <p class="lead">All in <code>firmware/src/</code>, about 2,400 lines of C++ for the Arduino framework on ESP32. The code has plain-language comments: start with the top of <code>main.cpp</code>.</p>
     <div class="scroll">
     <table class="files stack">
       <thead><tr><th>File</th><th>What it does</th><th>Used when</th></tr></thead>
       <tbody>
-        <tr><td><code>main.cpp</code></td><td>Start-up, the forever loop and the three states. Decides when to broadcast and when the code changes.</td><td>Always</td></tr>
+        <tr><td><code>main.cpp</code></td><td>Start-up, the forever loop and the three states. Decides when to broadcast, when the code changes and when to accept a Sync. Watches the BOOT button for a factory reset.</td><td>Always</td></tr>
         <tr><td><code>rotating_code.cpp</code></td><td>Makes the 30-second code from key, room and time. Also the key fingerprint shown by <code>show</code>.</td><td>Every 30 s</td></tr>
-        <tr><td><code>crypto.cpp</code></td><td>The two standard security functions (SHA-256, HMAC-SHA256) from a well-tested library.</td><td>Every 30 s</td></tr>
-        <tr><td><code>advertiser.cpp</code></td><td>Switches on Bluetooth and puts the message on the air, 10 times a second.</td><td>Every 30 s</td></tr>
+        <tr><td><code>crypto.cpp</code></td><td>The standard security functions, from a well-tested library: SHA-256 and HMAC for the codes; P-256 keys, signature check and AES-GCM decryption for Sync.</td><td>Every 30 s, and Sync</td></tr>
+        <tr><td><code>advertiser.cpp</code></td><td>Switches on Bluetooth and puts the message on the air, 10 times a second: the attendance message, or only the name before the first Sync.</td><td>Every 30 s</td></tr>
         <tr><td><code>ibeacon_frame.h</code></td><td>The exact 30-byte message: campus UUID, room (major), code (minor). Apple’s iBeacon format, read by iPhone and Android.</td><td>Every 30 s</td></tr>
-        <tr><td><code>config.cpp</code></td><td>Saves and loads room, key, Wi-Fi and UUID in the flash “settings” area (NVS), so they survive power off.</td><td>Start-up and <code>set</code></td></tr>
-        <tr><td><code>serial_cli.cpp</code></td><td>The typed USB commands: <code>show</code>, <code>set room</code>, <code>set key</code>, <code>settime</code>, <code>reboot</code>. Hides the key and password as <code>*</code>.</td><td>Set-up</td></tr>
-        <tr><td><code>led.cpp</code></td><td>The blink patterns for each state.</td><td>Always</td></tr>
+        <tr><td><code>config.cpp</code></td><td>Saves and loads room, key, UUID and the server it belongs to in the flash “settings” area (NVS), so they survive power off.</td><td>Start-up and Sync</td></tr>
+        <tr><td><code>ble_setup.cpp</code></td><td>The Bluetooth service the Sync button talks to: hands out “who are you”, receives the sealed package in small pieces, hands back the answer.</td><td>Sync</td></tr>
+        <tr><td><code>sync_protocol.cpp</code></td><td>Opens the sealed package: checks it is for this beacon, fresh, and signed by its server, then decrypts room, key and time. Builds the answer the server checks.</td><td>Sync</td></tr>
+        <tr><td><code>device_identity.cpp</code></td><td>The beacon’s own key pair, made on the first boot, and its name <code>IMS-xxxx</code> from the chip’s address.</td><td>Start-up</td></tr>
+        <tr><td><code>rtc_ds3231.cpp</code></td><td>The optional clock module (DS3231). Keeps the time through power cuts, so the board broadcasts again without a new Sync.</td><td>Start-up and Sync</td></tr>
+        <tr><td><code>serial_cli.cpp</code></td><td>The USB console for developers: <code>show</code>, <code>factory-reset</code>, <code>reboot</code>. Typed set-up (<code>set</code>, <code>settime</code>) exists only in the developer build <code>esp32dev-serial</code>.</td><td>Development</td></tr>
+        <tr><td><code>led.cpp</code></td><td>The blink patterns for each state, and a fast flicker while the BOOT button is held.</td><td>Always</td></tr>
       </tbody>
     </table>
     </div>
@@ -299,17 +303,17 @@ footer{color:var(--muted);font-size:14px}
     <h2>Setting up a beacon takes three steps</h2>
     <div class="two">
       <ol class="recipe">
-        <li><span class="n">1</span><span><b>Flash the program.</b> Plug the ESP32 into the PC by USB (COM4). In Chrome or Edge open <a href="https://espressif.github.io/esptool-js/">esptool-js</a>, connect at 921600 baud and write <code>ims-beacon-0.1.1-merged.bin</code> at address <code>0x0</code>. The old program is erased block by block and the new one is written and checked.</span></li>
-        <li><span class="n">2</span><span><b>Give it the gate’s key.</b> On the dashboard: Gates → Set up beacon → Create key. Run the command it shows in PowerShell in Downloads: <code>provision-beacon.ps1 -Room 1 -Key … -SetTime</code>. It types the <code>set</code> commands for you and asks for the Wi-Fi password.</span></li>
-        <li><span class="n">3</span><span><b>Check it.</b> In a serial console type <code>show</code>: expect <code>state=ADVERTISING</code>, a code that changes every 30 s, and a <code>key_fp</code> that matches the fingerprint on the Gates page.</span></li>
+        <li><span class="n">1</span><span><b>Flash the program, once.</b> At a desk, before the beacon goes to its room: plug the ESP32 into the PC by USB. In Chrome or Edge open <a href="https://espressif.github.io/esptool-js/">esptool-js</a>, connect at 921600 baud and write <code>ims-beacon-0.2.0-merged.bin</code> at address <code>0x0</code>. Then unplug it: USB is not needed again.</span></li>
+        <li><span class="n">2</span><span><b>Sync it.</b> Power the beacon in its room (any USB charger). Stand near it with a laptop or Android phone, open the dashboard in Chrome or Edge, then Gates → the room → <b>Sync</b> → Choose beacon → <code>IMS-xxxx</code>. The page carries a sealed package from the server to the beacon: room, key and the exact time. Nothing to type.</span></li>
+        <li><span class="n">3</span><span><b>Check it.</b> The LED goes solid on, and the gate card shows the beacon’s name, when it was synced and its firmware. Walk past with the app: the check-in appears on the dashboard.</span></li>
       </ol>
       <div class="panel">
         <h3>Things that catch people out</h3>
         <ul style="margin:6px 0 0;padding-left:20px;font-size:15px">
-          <li style="margin-bottom:8px">Flashing the merged <code>.bin</code> also wipes the saved settings. Always do step 2 again after step 1.</li>
-          <li style="margin-bottom:8px">Only one program can use COM4 at a time. Close the esptool-js tab before running the script, or it says “port busy”.</li>
-          <li style="margin-bottom:8px">The Wi-Fi must be 2.4 GHz. A phone hotspot works with “maximise compatibility” on.</li>
-          <li>Without Wi-Fi, <code>-SetTime</code> sets the clock by hand, but it is lost when the board restarts.</li>
+          <li style="margin-bottom:8px">Flashing the merged <code>.bin</code> wipes everything saved, the beacon’s own key too. It is a new beacon afterwards: press Sync again.</li>
+          <li style="margin-bottom:8px">Sync needs Web Bluetooth: Chrome or Edge, on the <code>https://</code> address (or <code>localhost</code>). iPhone browsers and Firefox cannot do it.</li>
+          <li style="margin-bottom:8px">A beacon belongs to the first server that syncs it. To hand it to another server, hold the BOOT button for 10 seconds: the LED flickers, then it restarts as new.</li>
+          <li>Without the clock module, a power cut loses the time and the beacon goes quiet until the next Sync. With a DS3231 fitted it carries on by itself.</li>
         </ul>
       </div>
     </div>
@@ -326,7 +330,11 @@ footer{color:var(--muted);font-size:14px}
       <li><b>Present or late</b><span>The first accepted check-in of the day: present at or before 09:15, late after that.</span></li>
       <li><b>Absent</b><span>No check-in by 11:00 on a class day. Before that the student shows as “not arrived yet”.</span></li>
       <li><b>Staff override</b><span>A mark by staff (present, absent, excused) always wins over the beacon.</span></li>
-      <li><b>Repeat visits</b><span>After an accepted check-in, the phone waits 10 minutes before checking in again at the same room, so walking past twice is one visit.</span></li>
+      <li><b>Walking past is not enough</b><span>A phone checks in only after hearing the room for 30 seconds, and only at the signal strength staff set for that room, so the corridor and the next room do not count. The server checks the signal again.</span></li>
+      <li><b>Staying, and leaving</b><span>While in the room the phone checks in again every 5 minutes. When it stops hearing the room it tells the server; if it goes silent (phone off, app stopped), the server counts the student as gone 11 minutes after the last check-in. Coming back within that time continues the same stay.</span></li>
+      <li><b>Partial</b><span>A student must be in the room for 75% of class hours (09:00 to 17:00). As soon as that can no longer be reached, the day shows as partial, which does not count as attended.</span></li>
+      <li><b>One phone per student</b><span>The first phone a student signs in on is registered to them. Another phone, or a phone already registered to someone else, is refused until staff approve it, so friends cannot check in for each other with an ID and code.</span></li>
+      <li><b>No signal at the gate</b><span>The phone keeps the check-in and sends it when it is back online, within 10 minutes. The server checks the code against the time it was heard, so the arrival time is right, and flags the day for staff.</span></li>
     </ul>
   </div>
 </section>
@@ -335,13 +343,13 @@ footer{color:var(--muted);font-size:14px}
   <div class="wrap">
     <h2>Design choices, and why</h2>
     <div class="cards">
-      <div class="card"><h3>Broadcast, never connect</h3><p>Phones only listen. Any number of students can pass at once, nothing needs pairing, and the board needs no internet to do its job.</p></div>
+      <div class="card"><h3>Broadcast, never connect</h3><p>Phones only listen. Any number of students can pass at once, nothing needs pairing, and the board needs no internet to do its job. The only connection is the staff Sync, and the board accepts only a package signed by its server.</p></div>
       <div class="card"><h3>A code that expires</h3><p>A recording or screenshot of the message is useless a minute later. One window either side is allowed for small clock differences.</p></div>
-      <div class="card"><h3>Wi-Fi only for the clock</h3><p>Check-ins go from the phone to the server, never through the board. If the Wi-Fi drops, the board keeps broadcasting on its own clock.</p></div>
-      <div class="card"><h3>Secrets never shown</h3><p>The key and the Wi-Fi password echo as <code>*</code> and are never printed. <code>show</code> prints only a short fingerprint, to compare with the dashboard.</p></div>
+      <div class="card"><h3>No network on the board</h3><p>Check-ins go from the phone to the server, never through the board. The time comes with each Sync and the clock module keeps it, so the board needs no Wi-Fi.</p></div>
+      <div class="card"><h3>Secrets never shown</h3><p>The room key travels sealed from the server to the beacon: the dashboard page carries it but cannot read it, and nobody types it. The beacon reports only a short fingerprint, which the server compares.</p></div>
       <div class="card"><h3>Silent until correct</h3><p>No room, no key or no clock means no broadcast, so the board can never send a wrong code.</p></div>
       <div class="card"><h3>Phones wake themselves</h3><p>On iPhone, Location Services wakes the app at the gate even when it is closed. On Android, a background scanning service listens.</p></div>
-      <div class="card limit"><h3>Known limit</h3><p>The server checks that the code is fresh, not where the phone is. A code passed on to someone else within about a minute would be accepted. Signal strength is stored with every check-in for review.</p></div>
+      <div class="card limit"><h3>Known limit</h3><p>The beacon proves where the phone is, not who carries it: a student holding a friend’s phone still checks the friend in. The dashboard shows how many phones are in the room now, to compare with a headcount; a selfie or fingerprint check would close it. A modified app could pass on codes heard by someone else, but it would have to keep doing so all day.</p></div>
     </div>
   </div>
 </section>

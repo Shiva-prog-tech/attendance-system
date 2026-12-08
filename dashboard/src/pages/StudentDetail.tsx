@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, CalendarDays, CircleCheck, KeyRound, Lock, Smartphone, UserX, UserCheck, CircleX } from 'lucide-react';
+import { ArrowLeft, CalendarDays, CircleCheck, DoorOpen, KeyRound, Lock, Smartphone, UserX, UserCheck, CircleX } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useParams } from 'react-router';
 
@@ -8,18 +8,11 @@ import { MarkMenu } from '../components/marks';
 import { useToast } from '../components/toast';
 import { Avatar, Button, CardHeader, EmptyState, ErrorNote, Modal, Spinner, StatusPill, cx } from '../components/ui';
 import { api } from '../lib/api';
+import { REASON_LABEL, delayText } from '../lib/checkins';
 import { addDays, dayOfMonth, fmtDate, fmtDateLong, fmtDayMonth, fmtTime, fmtTimeSec, mondayIndex, pct, relative } from '../lib/format';
-import { STATUS } from '../lib/status';
+import { STATUS, fmtMinutes } from '../lib/status';
 import type { StudentProfile } from '../lib/types';
 import { AccessCodeCard } from './Students';
-
-const REASON: Record<string, string> = {
-  ok: 'Accepted',
-  invalid_code: 'Wrong code',
-  locked: 'Locked out',
-  unknown_room: 'Unknown beacon',
-  room_inactive: 'Gate switched off',
-};
 
 export function StudentDetail() {
   const { id = '' } = useParams();
@@ -75,7 +68,7 @@ export function StudentDetail() {
             Came in on {stats.present + stats.late} of {stats.total - stats.excused} class days{stats.excused > 0 ? ` (plus ${stats.excused} excused)` : ''}
           </p>
           <dl className="mt-6 grid grid-cols-2 gap-3">
-            {(['present', 'late', 'absent', 'excused'] as const).map((s) => (
+            {(['present', 'late', ...(stats.partial > 0 ? (['partial'] as const) : []), 'absent', 'excused'] as const).map((s) => (
               <div key={s} className="rounded-xl bg-page px-3 py-2.5">
                 <dt className="flex items-center gap-1.5 text-xs font-medium text-ink-2">
                   {(() => {
@@ -88,15 +81,7 @@ export function StudentDetail() {
               </div>
             ))}
           </dl>
-          {student.lastDevice && (
-            <p className="mt-5 flex items-start gap-2 text-xs text-ink-2">
-              <Smartphone className="mt-px size-3.5 shrink-0" aria-hidden />
-              {[student.lastDevice.model, student.lastDevice.platform, student.lastDevice.osVersion && `OS ${student.lastDevice.osVersion}`, student.lastDevice.appVersion && `app ${student.lastDevice.appVersion}`]
-                .filter(Boolean)
-                .join(' · ')}
-              {student.lastDevice.seenAt && ` · ${relative(student.lastDevice.seenAt)}`}
-            </p>
-          )}
+          <PhoneCard student={student} />
         </section>
 
         <section className="card lg:col-span-2">
@@ -104,6 +89,8 @@ export function StudentDetail() {
           <Calendar history={history.filter((h) => h.date >= student.enrolledOn)} />
         </section>
       </div>
+
+      {today?.presence && today.firstSeenAt && <TodayInClass day={today} />}
 
       <section className="card mt-5">
         <CardHeader title="Check-in log" subtitle="Every time the phone reported a beacon, including refused ones" />
@@ -133,8 +120,9 @@ export function StudentDetail() {
                     <td className="px-5 py-2.5">
                       <span className="inline-flex items-center gap-1.5 text-ink">
                         {c.accepted ? <CircleCheck className="size-4 text-present" aria-hidden /> : <CircleX className="size-4 text-absent" aria-hidden />}
-                        {REASON[c.reason] ?? c.reason}
+                        {c.accepted ? (c.firstOfDay ? 'Arrived' : 'Again') : (REASON_LABEL[c.reason] ?? c.reason)}
                       </span>
+                      {delayText(c.delayedSeconds) && <span className="ml-2 text-xs text-late-text">{delayText(c.delayedSeconds)}</span>}
                     </td>
                     <td className="px-5 py-2.5 text-right text-ink-2">{c.rssi != null ? `${c.rssi} dBm` : '–'}</td>
                     <td className="px-5 py-2.5 text-ink-2">
@@ -197,7 +185,7 @@ function Calendar({ history }: { history: StudentProfile['history'] }) {
       </div>
       <div className="mt-4 flex min-h-[44px] flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
         <ul className="flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-ink-2">
-          {(['present', 'late', 'absent', 'excused', 'off'] as const).map((s) => (
+          {(['present', 'late', 'partial', 'absent', 'excused', 'off'] as const).map((s) => (
             <li key={s} className="flex items-center gap-1.5">
               <span className="size-2.5 rounded-[3px]" style={{ background: s === 'off' ? '#e5e7eb' : STATUS[s].color }} aria-hidden />
               {STATUS[s].label}
@@ -209,7 +197,7 @@ function Calendar({ history }: { history: StudentProfile['history'] }) {
             <TipRow
               color={active.status === 'off' ? '#c2c2c2' : STATUS[active.status].color}
               value={STATUS[active.status].label}
-              label={`${fmtDate(active.date)}${active.firstSeenAt ? ` · ${fmtTime(active.firstSeenAt)}` : ''}${active.gate ? ` · ${active.gate}` : ''}${active.manualNote ? ` · ${active.manualNote}` : ''}`}
+              label={`${fmtDate(active.date)}${active.firstSeenAt ? ` · ${fmtTime(active.firstSeenAt)}` : ''}${active.gate ? ` · ${active.gate}` : ''}${active.presence && active.firstSeenAt ? ` · ${fmtMinutes(active.presence.minutes)} in class` : ''}${active.manualNote ? ` · ${active.manualNote}` : ''}`}
             />
           ) : (
             <span className="text-ink-2">
@@ -218,6 +206,138 @@ function Calendar({ history }: { history: StudentProfile['history'] }) {
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+// --- today: each stretch in the room ----------------------------------------------------------------------
+function TodayInClass({ day }: { day: StudentProfile['history'][number] }) {
+  const p = day.presence!;
+  const share = p.requiredMinutes ? Math.min(1, p.minutes / p.requiredMinutes) : null;
+  return (
+    <section className="card mt-5">
+      <CardHeader
+        title="Today in class"
+        subtitle={
+          p.inRoom
+            ? `In the room now${p.room ? ` (${p.room})` : ''}`
+            : p.leftAt
+              ? `Left at ${fmtTime(p.leftAt)}`
+              : 'Not in the room'
+        }
+      />
+      <div className="px-5 pt-3 pb-5">
+        <p className="text-sm text-ink">
+          <strong className="text-xl font-semibold">{fmtMinutes(p.minutes)}</strong> in class
+          {p.requiredMinutes > 0 && <span className="text-ink-2"> · needs {fmtMinutes(p.requiredMinutes)} for a full day</span>}
+        </p>
+        {share !== null && (
+          <div className="mt-2 h-2 overflow-hidden rounded-full bg-[#f0f1f3]" role="img" aria-label={`${Math.round(share * 100)}% of the minimum`}>
+            <div className="h-full rounded-full" style={{ width: `${share * 100}%`, background: share >= 1 ? STATUS.present.color : STATUS.partial.color }} />
+          </div>
+        )}
+        <ul className="mt-4 space-y-1.5 text-sm">
+          {p.stays.map((s) => (
+            <li key={s.from} className="flex items-center gap-2 text-ink">
+              <DoorOpen className="size-4 text-ink-2" aria-hidden />
+              <span className="tnum">
+                {fmtTime(s.from)} – {s.ongoing ? 'now' : fmtTime(s.to)}
+              </span>
+              <span className="text-ink-2">
+                · {s.room} · {fmtMinutes(Math.max(0, Math.round((Date.parse(s.to) - Date.parse(s.from)) / 60_000)))}
+                {!s.ongoing && (s.reportedExit ? ' · phone reported leaving' : ' · phone stopped hearing the beacon')}
+              </span>
+            </li>
+          ))}
+        </ul>
+        {day.flags.includes('offline_arrival') && (
+          <p className="mt-3 text-xs text-late-text">The arrival was sent late: the phone had no connection when it heard the beacon.</p>
+        )}
+      </div>
+    </section>
+  );
+}
+
+// --- the registered phone (one per student) -----------------------------------------------------------------
+function PhoneCard({ student }: { student: StudentProfile['student'] }) {
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const base = `/v1/admin/students/${encodeURIComponent(student.studentId)}/phone`;
+  const act = useMutation({
+    mutationFn: (what: 'approve' | 'decline' | 'remove') => (what === 'remove' ? api.send(base, 'DELETE') : api.send(`${base}/${what}`, 'POST')),
+    onSuccess: (r) => {
+      setConfirmRemove(false);
+      for (const key of ['student', 'day']) void queryClient.invalidateQueries({ queryKey: [key] });
+      toast({ tone: 'success', title: r.message });
+    },
+    onError: (err) => toast({ tone: 'error', title: 'Could not change the phone', description: err instanceof Error ? err.message : undefined }),
+  });
+  const last = student.lastDevice;
+  const request = student.phoneRequest;
+  return (
+    <div className="mt-5 border-t border-line pt-4 text-sm">
+      <p className="flex items-center gap-2 font-medium text-ink">
+        <Smartphone className="size-4 text-ink-2" aria-hidden /> Phone
+      </p>
+      {student.phone ? (
+        <p className="mt-1 text-ink-2">
+          {[student.phone.model, student.phone.platform].filter(Boolean).join(' · ') || 'Registered phone'}
+          {student.phone.since && ` · since ${fmtDayMonth(new Date(student.phone.since).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }))}`}
+        </p>
+      ) : (
+        <p className="mt-1 text-ink-2">None yet: the first phone the student signs in on is registered.</p>
+      )}
+      {last && (
+        <p className="mt-1 text-xs text-ink-2">
+          Last check-in from {[last.model, last.osVersion && `OS ${last.osVersion}`, last.appVersion && `app ${last.appVersion}`].filter(Boolean).join(' · ')}
+          {last.seenAt && ` · ${relative(last.seenAt)}`}
+        </p>
+      )}
+      {request && (
+        <div className="mt-3 rounded-xl border border-late/40 bg-late/10 p-3">
+          <p className="text-ink">
+            Wants to sign in on <strong className="font-semibold">{request.model || 'another phone'}</strong>
+            {request.at && ` (${relative(request.at)})`}.
+          </p>
+          <p className="mt-1 text-xs text-ink-2">
+            {request.takenBy
+              ? `That phone is registered to ${request.takenBy.name ?? request.takenBy.studentId} (${request.takenBy.studentId}). Approving moves it to ${student.name}.`
+              : 'Approve only if this is their own new phone (lost, broken or replaced), not a friend’s.'}
+          </p>
+          <div className="mt-2 flex gap-2">
+            <Button size="sm" variant="primary" loading={act.isPending && act.variables === 'approve'} onClick={() => act.mutate('approve')}>
+              Approve phone
+            </Button>
+            <Button size="sm" variant="ghost" loading={act.isPending && act.variables === 'decline'} onClick={() => act.mutate('decline')}>
+              Decline
+            </Button>
+          </div>
+        </div>
+      )}
+      {student.phone && !request && (
+        <button className="mt-2 text-xs font-medium text-ink-2 underline hover:text-ink" onClick={() => setConfirmRemove(true)}>
+          Remove phone
+        </button>
+      )}
+      <Modal
+        open={confirmRemove}
+        onClose={() => setConfirmRemove(false)}
+        title={`Remove ${student.name}’s phone?`}
+        subtitle="They are signed out, and the next phone they sign in on is registered to them."
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setConfirmRemove(false)}>
+              Cancel
+            </Button>
+            <Button variant="danger" loading={act.isPending && act.variables === 'remove'} onClick={() => act.mutate('remove')}>
+              Remove phone
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm text-ink-2">Use this when the student has a new phone and the old one is gone.</p>
+      </Modal>
     </div>
   );
 }

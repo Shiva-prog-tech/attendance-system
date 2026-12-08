@@ -43,6 +43,8 @@ const REASONS: Record<string, string> = {
   ok: 'Accepted',
   mock: 'Accepted (mock, not sent)',
   invalid_code: 'Wrong or expired code',
+  too_late: 'Sent too late (over 10 min without network)',
+  weak_signal: 'Signal too weak: go inside the room',
   unknown_room: 'Unknown room',
   room_inactive: 'Room is inactive',
   locked: 'Locked: too many wrong codes',

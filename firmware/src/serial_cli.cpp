@@ -24,19 +24,25 @@ void printHelp() {
   Serial.println(
       "commands:\r\n"
       "  show                      settings (key and password hidden), clock, current slot and minor\r\n"
+      "  test <unix_time>          print slot, msg and minor for that time (compare with the server)\r\n"
+#ifdef IMS_SERIAL_SETUP
       "  set room <0-65535>        room ID, broadcast as iBeacon major\r\n"
-      "  set key <64 hex chars>    room key from the server's room registry (never printed)\r\n"
+      "  set key <64 hex chars>    room key (never printed)\r\n"
       "  set uuid <uuid>           campus UUID, must match the app\r\n"
       "  set ssid <name>           Wi-Fi network (WPA2-PSK), used only for NTP time\r\n"
       "  set pass <password>       Wi-Fi password (never printed)\r\n"
       "  set ntp <host>            NTP server (default pool.ntp.org)\r\n"
       "  set txpower <dBm>         -12 -9 -6 -3 0 3 6 9\r\n"
       "  set measured <dBm>        RSSI at 1 m, -100..0 (start at -59)\r\n"
-      "  test <unix_time>          print slot, msg and minor for that time (compare with the server)\r\n"
       "  settime <unix_time>       bench test without Wi-Fi: set the clock by hand (lost on reboot)\r\n"
+#else
+      "  (setup is done by Bluetooth: Gates page > Sync on the dashboard)\r\n"
+#endif
+      "  factory-reset             forget room, key, server and Wi-Fi (same as holding BOOT for 10 s)\r\n"
       "  reboot");
 }
 
+#ifdef IMS_SERIAL_SETUP
 void handleSet(const String& rest) {
   const int space = rest.indexOf(' ');
   if (space <= 0) {
@@ -87,6 +93,8 @@ void handleSet(const String& rest) {
   Serial.println(needsReboot ? "ok (type 'reboot' to apply)" : "ok");
 }
 
+#endif
+
 void handleTest(const String& arg) {
   uint64_t t = 0;
   if (!rc::parseU64(arg.c_str(), &t)) {
@@ -112,6 +120,7 @@ void handleTest(const String& arg) {
   Serial.printf("slot=%s msg=%s minor=%u\r\n", slotText, msgHex, static_cast<unsigned>(minor));
 }
 
+#ifdef IMS_SERIAL_SETUP
 void handleSetTime(const String& arg) {
   uint64_t t = 0;
   if (!rc::parseU64(arg.c_str(), &t)) {
@@ -124,6 +133,7 @@ void handleSetTime(const String& arg) {
   }
   reply(nullptr);
 }
+#endif
 
 // One complete typed line: split it into the command and its argument, then run the matching handler.
 void handleLine(String input) {
@@ -139,12 +149,19 @@ void handleLine(String input) {
     printHelp();
   } else if (cmd == "show") {
     cli::show();
-  } else if (cmd == "set") {
-    handleSet(arg);
   } else if (cmd == "test") {
     handleTest(arg);
+#ifdef IMS_SERIAL_SETUP
+  } else if (cmd == "set") {
+    handleSet(arg);
   } else if (cmd == "settime") {
     handleSetTime(arg);
+#else
+  } else if (cmd == "set" || cmd == "settime") {
+    reply("setup over USB is off in this firmware: use Sync on the dashboard's Gates page");
+#endif
+  } else if (cmd == "factory-reset") {
+    if (hooks.factoryReset != nullptr) hooks.factoryReset();
   } else if (cmd == "reboot") {
     Serial.println("rebooting");
     Serial.flush();
@@ -210,7 +227,13 @@ void show() {
                 cfg->ssid.length() > 0 ? cfg->ssid.c_str() : "not-set", cfg->pass.length() > 0 ? "set" : "not-set",
                 cfg->ntp.c_str(), cfg->hasKey ? "set" : "not-set");
   char fp[9];
-  Serial.println(cfg->hasKey && rc::keyFingerprint(cfg->key, fp) ? fp : "-");
+  Serial.print(cfg->hasKey && rc::keyFingerprint(cfg->key, fp) ? fp : "-");
+  uint8_t serverFp[4];
+  if (cfg->claimed && beaconsync::fingerprint4(cfg->serverKey, sizeof cfg->serverKey, serverFp)) {
+    Serial.printf(" server=%02x%02x%02x%02x\r\n", serverFp[0], serverFp[1], serverFp[2], serverFp[3]);
+  } else {
+    Serial.println(" server=not-claimed");
+  }
   if (hooks.printRuntime != nullptr) hooks.printRuntime(Serial);
 }
 

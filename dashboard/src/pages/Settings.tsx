@@ -15,7 +15,7 @@ export function SettingsPage() {
   const q = useQuery({ queryKey: ['settings'], queryFn: () => api.get<Settings>('/v1/admin/settings') });
   return (
     <div>
-      <PageHeader title="Settings" subtitle="Class times decide who counts as present, late or absent." />
+      <PageHeader title="Settings" subtitle="Class times decide who counts as present, late, partial or absent." />
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
         <div className="lg:col-span-3">{q.isPending ? <Spinner /> : q.isError ? <ErrorNote error={q.error} /> : <RulesForm initial={q.data} />}</div>
         <div className="lg:col-span-2">
@@ -62,6 +62,36 @@ function RulesForm({ initial }: { initial: Settings }) {
           </Field>
         </div>
         <TimelinePreview onTime={form.onTimeUntil} absent={form.absentAfter} />
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <Field label="Class starts">
+            <Input type="time" value={form.startsAt} onChange={(e) => setForm((f) => ({ ...f, startsAt: e.target.value }))} required />
+          </Field>
+          <Field label="Class ends">
+            <Input type="time" value={form.endsAt} onChange={(e) => setForm((f) => ({ ...f, endsAt: e.target.value }))} required />
+          </Field>
+          <Field label="Minimum time in class (%)">
+            <Input
+              type="number"
+              min={0}
+              max={100}
+              step={5}
+              value={form.minPresencePercent}
+              onChange={(e) => setForm((f) => ({ ...f, minPresencePercent: Math.max(0, Math.min(100, Number(e.target.value) || 0)) }))}
+              required
+            />
+          </Field>
+        </div>
+        <p className="-mt-2 text-xs text-ink-2">
+          {form.minPresencePercent > 0 ? (
+            <>
+              A student must be in the room for {form.minPresencePercent}% of {fmtHHMM(form.startsAt)} – {fmtHHMM(form.endsAt)} (
+              {minutesText(Math.ceil((spanMinutes(form.startsAt, form.endsAt) * form.minPresencePercent) / 100))}). Leaving earlier makes the day <b>partial</b>, which does
+              not count as attended. Phones repeat their check-in every few minutes while in the room, so leaving is noticed.
+            </>
+          ) : (
+            'No minimum: one check-in counts for the whole day, even if the student leaves straight away.'
+          )}
+        </p>
         <fieldset>
           <legend className="mb-1.5 text-[13px] font-medium text-ink">Class days</legend>
           <div className="flex flex-wrap gap-2">
@@ -95,6 +125,9 @@ function RulesForm({ initial }: { initial: Settings }) {
     </form>
   );
 }
+
+const spanMinutes = (from: string, to: string) => Math.max(0, Number(to.slice(0, 2)) * 60 + Number(to.slice(3, 5)) - (Number(from.slice(0, 2)) * 60 + Number(from.slice(3, 5))));
+const minutesText = (m: number) => (m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}` : `${m} min`);
 
 /** A small timeline so the two times are easy to picture. */
 function TimelinePreview({ onTime, absent }: { onTime: string; absent: string }) {

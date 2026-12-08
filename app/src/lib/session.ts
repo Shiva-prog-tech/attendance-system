@@ -1,5 +1,5 @@
 // Pure session/settings logic (no React Native imports) so it can be unit-tested.
-import { MOCK_API_BASE_URL, type BeaconConfig } from '../../modules/ims-beacon/src/ImsBeacon.types';
+import { MOCK_API_BASE_URL, type BeaconConfig, type DetectionPolicy } from '../../modules/ims-beacon/src/ImsBeacon.types';
 
 export type SessionMode = 'test' | 'mock';
 
@@ -12,7 +12,32 @@ export type Session = {
   apiBaseUrl: string;
   token: string | null;
   expiresAt: string | null;
+  /** Detection rules from the server (signal limit per room, check-in interval). Missing from older servers. */
+  policy?: DetectionPolicy | null;
 };
+
+/**
+ * The server's policy reply ({ heartbeat_seconds, dwell_seconds, stay_gap_seconds, rooms: [{ room, min_rssi }] }) as the
+ * app keeps it. null when the reply has none (an older server).
+ */
+export function parsePolicy(raw: unknown): DetectionPolicy | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const p = raw as { heartbeat_seconds?: unknown; dwell_seconds?: unknown; stay_gap_seconds?: unknown; rooms?: unknown };
+  const int = (v: unknown, max: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(0, Math.round(v))) : 0);
+  const roomMinRssi: Record<string, number> = {};
+  if (Array.isArray(p.rooms)) {
+    for (const r of p.rooms as { room?: unknown; min_rssi?: unknown }[]) {
+      if (typeof r?.room === 'number' && typeof r.min_rssi === 'number') roomMinRssi[String(r.room)] = Math.max(-127, Math.min(0, Math.round(r.min_rssi)));
+    }
+  }
+  const heartbeatSeconds = int(p.heartbeat_seconds, 3600);
+  if (!heartbeatSeconds) return null;
+  return { heartbeatSeconds, dwellSeconds: int(p.dwell_seconds, 600), stayGapSeconds: int(p.stay_gap_seconds, 7200), roomMinRssi };
+}
+
+export function samePolicy(a: DetectionPolicy | null | undefined, b: DetectionPolicy | null | undefined): boolean {
+  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
 
 export type Settings = {
   beaconUuid: string;
@@ -99,8 +124,10 @@ export function buildNativeConfig(session: Session, settings: Settings): BeaconC
     apiBaseUrl: mock ? MOCK_API_BASE_URL : (normalizeBaseUrl(session.apiBaseUrl) ?? ''),
     headers: !mock && session.token ? { Authorization: `Bearer ${session.token}` } : {},
     userId: session.userId,
-    cooldownSeconds: settings.cooldownSeconds,
+    // The server's check-in interval wins over the local setting: it decides when a student counts as gone.
+    cooldownSeconds: !mock && session.policy ? session.policy.heartbeatSeconds : settings.cooldownSeconds,
     minRssi: settings.minRssi,
+    policy: mock ? null : (session.policy ?? null),
     androidNotificationTitle: 'IMS Attendance',
     androidNotificationText: mock
       ? 'Detection-only test mode: nothing is sent to a server'
@@ -117,6 +144,7 @@ export function signedOutNativeConfig(settings: Settings): BeaconConfig {
     userId: '',
     cooldownSeconds: settings.cooldownSeconds,
     minRssi: settings.minRssi,
+    policy: null,
     androidNotificationTitle: 'IMS Attendance',
     androidNotificationText: 'Signed out',
   };

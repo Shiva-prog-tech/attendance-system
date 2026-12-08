@@ -8,7 +8,7 @@ on the same Wi-Fi. Staff open the same address in any browser, including on thei
 phone app  ──HTTPS──▶│  caddy (optional, automatic certificate) │
 staff browser ──────▶│    └─▶ app: phone API + staff dashboard   │──▶ mongo (not reachable from outside)
                      └──────────────────────────────────────────┘
-ESP32 beacon at the gate: no network needed. It only advertises; it is set up once over USB from a laptop.
+ESP32 beacon at the gate: no network needed. It only advertises; staff set it up by Bluetooth Sync from the dashboard.
 ```
 
 ## 1. What you need
@@ -56,9 +56,10 @@ Open the server's firewall for the ports you use (80 + 443, or 4000). On a cloud
 
 1. Open `PUBLIC_URL` in a browser (a phone works too) and sign in with `ADMIN_EMAIL` / `ADMIN_PASSWORD`.
    The database starts empty; the Today page shows the *Get ready* steps.
-2. **Gates → Add gate** (for example *Main Gate*). The key and the set-up command are shown once.
-3. On a laptop with the ESP32 plugged in by USB, run that command with `tools/provision-beacon.ps1` (as in
-   07 §3 step 2). The beacon needs no Wi-Fi or server address: it only broadcasts its rotating code.
+2. **Gates → Add gate** (for example *Main Gate*). The room key stays on the server.
+3. Power the ESP32 at the gate (flashed once with firmware 0.2.0 or later, docs/03 §8). Near it, in Chrome or Edge on
+   a laptop or an Android phone, open the dashboard at its `https://` address, **Gates → Sync → Choose beacon** and
+   pick `IMS-xxxx`. The beacon needs no Wi-Fi or server address: it only broadcasts its rotating code.
 4. **Students → Add student** for each student. Hand out the 6-digit access codes.
 5. On each phone: install the app, type the **Server address** = your `PUBLIC_URL`
    (`https://attendance.example.com`, with `https://`), the student ID and the code. Allow Nearby devices,
@@ -87,6 +88,10 @@ your `PUBLIC_URL` and rebuild the APK (see the README, "Build a release APK").
   The staff cookie is marked Secure automatically when `PUBLIC_URL` starts with `https://`.
 - MongoDB has no port published; only the app container reaches it.
 - `DEMO_MODE` stays `false` on a server, so nobody can simulate arrivals.
+- Bluetooth Sync needs the dashboard on `https://` (browsers allow Web Bluetooth only there and on localhost).
+- **Back up the database.** It holds the beacon signing key (collection `server_secrets`) that every beacon trusts
+  after its first Sync. If the key is lost, each beacon must be factory-reset (BOOT button 10 s) and synced again.
+  To keep the same key on a new database, copy it into `BEACON_SIGNING_KEY` in `.env` (64 hex characters).
 - POC limits from 07 §7 still apply: one staff login, gate keys stored in the database unencrypted, presence is the
   phone's and not the person's.
 

@@ -46,6 +46,12 @@ class ImsBeaconModule : Module() {
       BeaconController.bluetoothState()
     }.runOnQueue(Queues.MAIN)
 
+    // Opens Android's "let this app run in the background?" question (battery optimisation off).
+    AsyncFunction("requestIgnoreBatteryOptimizations") {
+      requireInit()
+      BeaconController.requestIgnoreBatteryOptimizations()
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("checkInNow") {
       requireInit()
       BeaconController.checkInNow()

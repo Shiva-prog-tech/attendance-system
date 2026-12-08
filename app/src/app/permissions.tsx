@@ -9,6 +9,7 @@ import {
   canStartDetection,
   needsBluetoothScanPermission,
   openAppSettings,
+  requestBackgroundRunning,
   requestBluetoothScan,
   requestBluetoothStatus,
   requestLocationBackground,
@@ -110,6 +111,18 @@ function buildSteps(p: PermissionSnapshot): Step[] {
     visible: true,
     request: requestNotifications,
   });
+  if (!ios && p.backgroundRunning !== 'notApplicable') {
+    steps.push({
+      id: 'battery',
+      title: 'Run in the background',
+      why: 'Phones stop apps in the background to save battery. Allow this so you are checked in when you walk in, even if you never open the app.',
+      state: p.backgroundRunning,
+      required: true,
+      visible: true,
+      request: requestBackgroundRunning,
+      settingsHint: 'If no question appears: Settings → Apps → IMS Attendance → Battery → Unrestricted.',
+    });
+  }
   if (ios) {
     steps.push({
       id: 'bluetooth',

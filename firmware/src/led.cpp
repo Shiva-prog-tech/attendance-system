@@ -19,6 +19,8 @@ bool levelAt(led::Pattern p, uint32_t nowMs) {
       return true;
     case led::Pattern::WIFI_DOWN:
       return (nowMs % 3000) < 80;
+    case led::Pattern::RESET_HOLD:
+      return (nowMs % 100) < 50;
   }
   return false;
 }

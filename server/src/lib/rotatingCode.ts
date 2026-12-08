@@ -49,6 +49,29 @@ export function verifyCode(
   return { ok: false };
 }
 
+/**
+ * A delayed check-in: does the code match one of the slots from `fromSlot` to `toSlot` (inclusive)?
+ * Returns the matching slot closest to `preferSlot` (the slot the phone says it heard the code in).
+ */
+export function findSlot(
+  keyHex: string,
+  roomId: number,
+  code: number,
+  fromSlot: number,
+  toSlot: number,
+  preferSlot: number,
+): number | null {
+  const key = parseKey(keyHex);
+  const given = Buffer.alloc(2);
+  given.writeUInt16BE(code & 0xffff, 0);
+  let best: number | null = null;
+  for (let slot = fromSlot; slot <= toSlot; slot++) {
+    if (!timingSafeEqual(macPrefix(key, roomId, slot), given)) continue;
+    if (best === null || Math.abs(slot - preferSlot) < Math.abs(best - preferSlot)) best = slot;
+  }
+  return best;
+}
+
 export function keyFingerprint(keyHex: string): string {
   return createHash('sha256').update(parseKey(keyHex)).digest('hex').slice(0, 8);
 }

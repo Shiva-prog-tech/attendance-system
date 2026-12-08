@@ -2,6 +2,7 @@ package expo.modules.imsbeacon
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -13,10 +14,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import org.altbeacon.beacon.Beacon
@@ -26,6 +31,7 @@ import org.altbeacon.beacon.Identifier
 import org.altbeacon.beacon.MonitorNotifier
 import org.altbeacon.beacon.RangeNotifier
 import org.altbeacon.beacon.Region
+import org.altbeacon.beacon.Settings as BeaconSettings
 import org.json.JSONObject
 
 /**
@@ -41,10 +47,32 @@ object BeaconController : MonitorNotifier, RangeNotifier {
   private const val ALERT_CHANNEL = "ims_beacon_alerts"
   private const val SERVICE_NOTIFICATION_ID = 4601
   private const val ALERT_NOTIFICATION_ID = 4602
+  private const val WATCHDOG_REQUEST_CODE = 4603
+  private const val LOCATION_ALERT_NOTIFICATION_ID = 4604
+  /** At most one scanner restart in this time (Android blocks apps that start scans more than 5 times in 30 s). */
+  private const val MIN_RESTART_INTERVAL_MS = 30_000L
+  /** Between stopping and starting again in a restart, so the old scan is gone first. */
+  private const val RESTART_GAP_MS = 1_500L
+  /** After Bluetooth or Location comes back on, give the system a moment before scanning again. */
+  private const val SETTLE_AFTER_SWITCH_MS = 2_000L
+  /** Wake-up check that brings detection back if Android stopped the app (inexact: Android may batch it). */
+  private const val WATCHDOG_INTERVAL_MS = 15 * 60_000L
   private const val MIN_ATTEMPT_INTERVAL_MS = 10_000L
   private const val MAX_REJECTIONS_PER_VISIT = 2
   private const val MANUAL_TIMEOUT_MS = 15_000L
   private const val MOCK_DELAY_MS = 150L
+  /** A check-in that could not be sent (no network) is kept and retried this long; the server accepts it for 10 min. */
+  private const val PENDING_MAX_AGE_MS = 9 * 60_000L
+  private const val MAX_PENDING = 5
+  /** Wait before each retry: 15 s, 30 s, then every minute. */
+  private val RETRY_DELAYS_MS = longArrayOf(15_000L, 30_000L, 60_000L)
+  /** A gap this long in hearing a room (at the required signal) starts the wait before checking in again. */
+  private const val DWELL_BREAK_MS = 15_000L
+  /** Not heard at the required signal for this long while still near other beacons: left that room. */
+  private const val ROOM_EXIT_MS = 60_000L
+  /** Leaving is reported only for a room with an accepted check-in this recent. */
+  private const val EXIT_MAX_AGE_MS = 12 * 3600_000L
+  private val EXIT_RETRY_DELAYS_MS = longArrayOf(15_000L, 30_000L, 60_000L)
 
   private lateinit var appContext: Context
   private lateinit var store: BeaconStore
@@ -74,7 +102,27 @@ object BeaconController : MonitorNotifier, RangeNotifier {
   private var acceptedAt = mutableMapOf<Int, Long>()
   private var lockedUntil = 0L
   private var manualPending = false
-  private var bluetoothReceiverRegistered = false
+  private var systemReceiverRegistered = false
+  /** An Activity of this app is on screen. Android 12+ lets the foreground service start then. */
+  private var appVisible = false
+  /** elapsedRealtime when monitoring last started: no restart within MIN_RESTART_INTERVAL_MS of it. */
+  private var scannerStartedAt = 0L
+  private var restartReason: String? = null
+  private val restartRunnable = Runnable { finishRestart() }
+  private var deferredRestartReason: String? = null
+  private val deferredRestartRunnable = Runnable { deferredRestartReason?.let { deferredRestartReason = null; restartScanning(it, deferIfTooSoon = true) } }
+  private var locationWasOn: Boolean? = null
+  /** room → when it was first heard at the required signal in this visit (the wait before checking in counts from here). */
+  private val strongSince = mutableMapOf<Int, Long>()
+  /** room → when it was last heard at the required signal. */
+  private val lastStrongAt = mutableMapOf<Int, Long>()
+  /** Rooms whose leaving was already reported in this visit. */
+  private val exitReported = mutableSetOf<Int>()
+  /** Rooms for which "waiting before checking in" was already logged in this visit. */
+  private val dwellLogged = mutableSetOf<Int>()
+  /** Unsent check-ins: { body, room, code, rssi, trigger, heardAt, attempts }, oldest first (BeaconStore). */
+  private var pending = mutableListOf<JSONObject>()
+  private val retryRunnable = Runnable { retryPending() }
 
   val isInitialized: Boolean get() = ::appContext.isInitialized
 
@@ -88,6 +136,8 @@ object BeaconController : MonitorNotifier, RangeNotifier {
     lockedUntil = store.lockedUntilMs
     lastBeacon = store.lastBeacon
     lastCheckin = store.lastCheckin
+    pending = store.loadPending()
+    scheduleRetry()
   }
 
   // ── Lifecycle hooks (ImsBeaconPackage) ─────────────────────────────────────────────────────
@@ -96,17 +146,60 @@ object BeaconController : MonitorNotifier, RangeNotifier {
   fun bootstrap(context: Context) {
     init(context)
     if (store.enabled && config.isComplete && missingPermissions().isEmpty() && hasBackgroundLocation()) {
+      scheduleWatchdog() // also when Android refuses the start below: the wake-up check tries again later
       tryStartScanning("app process started")
     }
   }
 
-  /** Activity.onResume: the app is in the foreground, so the foreground service may start. */
+  /**
+   * Activity.onResume: the app is in the foreground, so the foreground service may start.
+   * Detection that stopped hearing anything is restarted here, the same as "Stop detection" then "Start detection":
+   * a phone in the room is "inside" within seconds, so anything else may be a scan that Android dropped.
+   */
   fun onAppForeground(context: Context) {
     init(context)
-    if (store.enabled && !monitoring && config.isComplete && missingPermissions().isEmpty()) {
-      tryStartScanning("app opened")
+    appVisible = true
+    if (store.enabled && config.isComplete && missingPermissions().isEmpty()) {
+      val bm = beaconManager
+      when {
+        !monitoring -> tryStartScanning("app opened")
+        bm != null && bm.foregroundServiceStartFailed() -> retryForegroundService("app opened")
+        regionState != "inside" -> restartScanning("app opened")
+      }
     }
     emitStatus()
+  }
+
+  /** Activity.onPause: from now on Android may refuse to start the foreground service, unless battery optimisation is off. */
+  fun onAppBackground() {
+    appVisible = false
+  }
+
+  /**
+   * The 15-minute wake-up check (WatchdogReceiver). If Android stopped the app, the alarm starts it again and
+   * bootstrap() has already run; this also covers a foreground service that Android refused to start earlier.
+   */
+  fun watchdog(context: Context) {
+    init(context)
+    if (!store.enabled || !config.isComplete || missingPermissions().isNotEmpty() || !hasBackgroundLocation()) return
+    val bm = beaconManager
+    when {
+      !monitoring -> tryStartScanning("wake-up check")
+      bm != null && bm.foregroundServiceStartFailed() && canStartForegroundService() -> retryForegroundService("wake-up check")
+    }
+  }
+
+  /** Android settings → this app's "battery optimisation" question. Off = the app may keep running when closed. */
+  fun requestIgnoreBatteryOptimizations() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || isIgnoringBatteryOptimizations()) return
+    val ask = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${appContext.packageName}"))
+      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+      appContext.startActivity(ask)
+    } catch (_: Exception) {
+      // Some phones hide the direct question: open the list of apps instead.
+      appContext.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
   }
 
   // ── Module API ─────────────────────────────────────────────────────────────────────────────
@@ -118,6 +211,7 @@ object BeaconController : MonitorNotifier, RangeNotifier {
     val previous = config
     config = newConfig
     store.saveConfig(newConfig)
+    switchStudentIfNeeded(newConfig.userId)
     if (previous != newConfig) {
       // Never log header values: they hold the auth token.
       append(
@@ -127,7 +221,8 @@ object BeaconController : MonitorNotifier, RangeNotifier {
           .put("server", if (newConfig.isMock) "mock" else newConfig.apiBaseUrl)
           .put("user", newConfig.userId)
           .put("cooldownSeconds", newConfig.cooldownSeconds)
-          .put("minRssi", newConfig.minRssi),
+          .put("minRssi", newConfig.minRssi)
+          .put("policy", newConfig.policy?.toJson() ?: JSONObject.NULL),
       )
     }
     if (monitoring && !previous.uuid.equals(newConfig.uuid, ignoreCase = true)) {
@@ -151,6 +246,11 @@ object BeaconController : MonitorNotifier, RangeNotifier {
 
   fun stop() {
     store.enabled = false
+    main.removeCallbacks(restartRunnable)
+    main.removeCallbacks(deferredRestartRunnable)
+    restartReason = null
+    deferredRestartReason = null
+    cancelWatchdog()
     stopScanning()
     append("SYSTEM", "Detection stopped")
     emitStatus()
@@ -189,7 +289,29 @@ object BeaconController : MonitorNotifier, RangeNotifier {
     "lastBeacon" to lastBeacon?.toMap(),
     "lastCheckin" to lastCheckin?.toMap(),
     "lockedUntil" to (if (lockedUntil > System.currentTimeMillis()) Time.iso(lockedUntil) else null),
+    "pendingCheckins" to pending.size,
+    "locationServices" to isLocationOn(),
+    "batteryUnrestricted" to isIgnoringBatteryOptimizations(),
   )
+
+  /** The Location switch in quick settings. Off: Android gives the app no beacon at all (it derives location). */
+  fun isLocationOn(): Boolean {
+    val lm = appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return true
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      lm.isLocationEnabled
+    } else {
+      @Suppress("DEPRECATION")
+      Settings.Secure.getInt(appContext.contentResolver, Settings.Secure.LOCATION_MODE, Settings.Secure.LOCATION_MODE_OFF) !=
+        Settings.Secure.LOCATION_MODE_OFF
+    }
+  }
+
+  /** True when the user turned battery optimisation off for this app (Android 6+; older phones have none). */
+  fun isIgnoringBatteryOptimizations(): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+    val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+    return pm.isIgnoringBatteryOptimizations(appContext.packageName)
+  }
 
   fun bluetoothState(): String {
     val adapter = (appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
@@ -211,6 +333,12 @@ object BeaconController : MonitorNotifier, RangeNotifier {
     BeaconManager.setDebug(false)
     bm.beaconParsers.clear()
     bm.beaconParsers.add(BeaconParser().setBeaconLayout(IBEACON_LAYOUT))
+    // Scanning never pauses between cycles (between-scan period 0), so AltBeacon starts the Android scan once and keeps
+    // it. If Android drops that scan (Bluetooth off and on, a Bluetooth restart, long-scan limits), AltBeacon does not
+    // notice and the phone hears nothing until monitoring is restarted. With this, AltBeacon replaces the scan at least
+    // every 10 minutes, app open or not. Read once when its service starts, so it must be set before startMonitoring.
+    runCatching { bm.adjustSettings(BeaconSettings(longScanForcingEnabled = true)) }
+      .onFailure { append("ERROR", "Could not turn on the scan refresh: ${it.message}") }
     try {
       // Without a foreground service Android 8+ scans in the background only about every 15 minutes.
       createChannels()
@@ -237,12 +365,91 @@ object BeaconController : MonitorNotifier, RangeNotifier {
     region = r
     bm.startMonitoring(r)
     monitoring = true
-    registerBluetoothReceiver()
+    scannerStartedAt = SystemClock.elapsedRealtime()
+    main.removeCallbacks(deferredRestartRunnable) // this fresh scan is what a waiting restart was for
+    deferredRestartReason = null
+    registerSystemReceiver()
+    scheduleWatchdog()
     append(
       "SYSTEM", "Monitoring started ($reason)",
-      JSONObject().put("uuid", config.uuid).put("foregroundService", foregroundServiceEnabled),
+      JSONObject()
+        .put("uuid", config.uuid)
+        .put("foregroundService", foregroundServiceEnabled)
+        .put("serviceRefused", bm.foregroundServiceStartFailed())
+        .put("batteryUnrestricted", isIgnoringBatteryOptimizations())
+        .put("locationOn", isLocationOn()),
     )
     emitStatus()
+  }
+
+  /**
+   * Stop and start monitoring again, so AltBeacon begins a brand-new Bluetooth scan: what "Stop detection" then
+   * "Start detection" did by hand. Stopping the only region also stops AltBeacon's foreground service, and Android 12+
+   * only lets it start again while the app is on screen or battery optimisation is off. Otherwise this waits: the scan
+   * refresh (ensureManager) replaces the scan within 10 minutes anyway.
+   * deferIfTooSoon: a switch that went off and on again needs a fresh scan even if one started moments ago, so wait
+   * out the limit instead of dropping the restart.
+   */
+  private fun restartScanning(reason: String, deferIfTooSoon: Boolean = false) {
+    if (!store.enabled || !config.isComplete || missingPermissions().isNotEmpty()) return
+    if (!monitoring) {
+      if (restartReason == null) tryStartScanning(reason)
+      return
+    }
+    val sinceStart = SystemClock.elapsedRealtime() - scannerStartedAt
+    if (sinceStart < MIN_RESTART_INTERVAL_MS) {
+      if (deferIfTooSoon) {
+        deferredRestartReason = reason
+        main.removeCallbacks(deferredRestartRunnable)
+        main.postDelayed(deferredRestartRunnable, MIN_RESTART_INTERVAL_MS - sinceStart)
+      }
+      return
+    }
+    if (!canStartForegroundService()) {
+      append("SYSTEM", "Scanner not restarted ($reason): Android allows it only while the app is open or battery optimisation is off. The scan refreshes itself within 10 minutes.")
+      return
+    }
+    append("SYSTEM", "Restarting the scanner ($reason)")
+    stopScanning()
+    restartReason = reason
+    main.removeCallbacks(restartRunnable)
+    main.postDelayed(restartRunnable, RESTART_GAP_MS)
+  }
+
+  private fun finishRestart() {
+    val reason = restartReason ?: return
+    restartReason = null
+    if (store.enabled && config.isComplete && missingPermissions().isEmpty() && !monitoring) tryStartScanning(reason)
+  }
+
+  /** AltBeacon swallows Android's refusal to start its service and falls back to occasional scans: ask again. */
+  private fun retryForegroundService(reason: String) {
+    append("SYSTEM", "The scanning service had been refused by Android; starting it again ($reason)")
+    runCatching { beaconManager?.retryForegroundServiceScanning() }
+      .onFailure { append("ERROR", "Could not start the scanning service ($reason): ${it.javaClass.simpleName}: ${it.message}") }
+  }
+
+  private fun canStartForegroundService(): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.S || appVisible || isIgnoringBatteryOptimizations()
+
+  private fun watchdogIntent(): PendingIntent = PendingIntent.getBroadcast(
+    appContext, WATCHDOG_REQUEST_CODE, Intent(appContext, WatchdogReceiver::class.java),
+    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+  )
+
+  /** Not a wake-up alarm: it fires when the phone is awake anyway, so it costs no battery. Replaces any earlier one. */
+  private fun scheduleWatchdog() {
+    val am = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+    runCatching {
+      am.setInexactRepeating(
+        AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + WATCHDOG_INTERVAL_MS, WATCHDOG_INTERVAL_MS, watchdogIntent(),
+      )
+    }.onFailure { append("ERROR", "Could not schedule the wake-up check: ${it.message}") }
+  }
+
+  private fun cancelWatchdog() {
+    val am = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+    runCatching { am.cancel(watchdogIntent()) }
   }
 
   /** Android 12+ refuses to start a foreground service from the background; log instead of crashing. */
@@ -266,7 +473,7 @@ object BeaconController : MonitorNotifier, RangeNotifier {
     rangingForManual = false
     regionState = "unknown"
     resetVisit()
-    unregisterBluetoothReceiver()
+    unregisterSystemReceiver()
   }
 
   private fun stopManualRanging() {
@@ -283,6 +490,32 @@ object BeaconController : MonitorNotifier, RangeNotifier {
     attemptsThisVisit = 0
     rejectedThisVisit.clear()
     lastRangeLogKey = null
+    strongSince.clear()
+    lastStrongAt.clear()
+    exitReported.clear()
+    dwellLogged.clear()
+  }
+
+  // ── Rules from the server ──────────────────────────────────────────────────────────────────
+
+  /** Check in again this often while in the room: the server's interval, else the configured cooldown. */
+  private fun heartbeatSeconds(): Int = config.policy?.heartbeatSeconds?.takeIf { it > 0 } ?: config.cooldownSeconds
+
+  /** Weakest reading that counts for a room: the room's limit from the server, never looser than the app setting. */
+  private fun minRssiFor(room: Int): Int = maxOf(config.minRssi, config.policy?.roomMinRssi?.get(room) ?: -127)
+
+  private fun dwellMs(): Long = (config.policy?.dwellSeconds ?: 0) * 1000L
+
+  /** The server counts a student as gone after this long without a check-in (same rule as server/src/lib/presence.ts). */
+  private fun stayGapMs(): Long = (config.policy?.stayGapSeconds?.takeIf { it > 0 } ?: (2 * heartbeatSeconds() + 60)) * 1000L
+
+  /** A reply carried the server's rules (every reply does): keep them, so weaker readings are not even sent. */
+  private fun applyServerPolicy(json: JSONObject) {
+    val merged = DetectionPolicy.mergeServer(config.policy, json)
+    if (merged == config.policy) return
+    config = config.copy(policy = merged)
+    store.saveConfig(config)
+    append("SYSTEM", "Rules from the server updated", merged.toJson())
   }
 
   // ── AltBeacon callbacks ────────────────────────────────────────────────────────────────────
@@ -298,6 +531,10 @@ object BeaconController : MonitorNotifier, RangeNotifier {
   override fun didDetermineStateForRegion(state: Int, region: Region) {
     val newState = if (state == MonitorNotifier.INSIDE) "inside" else "outside"
     if (newState == regionState) return
+    if (regionState == "inside" && newState == "outside") {
+      // No beacon heard any more: tell the server which rooms were left and when they were last heard.
+      lastStrongAt.forEach { (room, at) -> if (room !in exitReported) reportExit(room, at) }
+    }
     regionState = newState
     append("STATE", "Region state: $newState")
     resetVisit()
@@ -313,10 +550,25 @@ object BeaconController : MonitorNotifier, RangeNotifier {
   }
 
   override fun didRangeBeaconsInRegion(beacons: Collection<Beacon>, region: Region) {
-    val best = beacons
-      .filter { it.rssi != 0 && it.rssi >= config.minRssi && it.id1.toString().equals(config.uuid, ignoreCase = true) }
-      .maxByOrNull { it.rssi }
-      ?: return
+    val now = System.currentTimeMillis()
+    // Only readings at the room's required signal count: the corridor and the next room are ignored.
+    val passing = beacons.filter {
+      it.rssi != 0 && it.id1.toString().equals(config.uuid, ignoreCase = true) && it.rssi >= minRssiFor(it.id2.toInt())
+    }
+    for (b in passing) {
+      val room = b.id2.toInt()
+      if (now - (lastStrongAt[room] ?: 0L) > DWELL_BREAK_MS) {
+        strongSince[room] = now
+        dwellLogged.remove(room)
+      }
+      lastStrongAt[room] = now
+      exitReported.remove(room)
+    }
+    // Still near the campus beacons but no longer hearing a room well enough: left that room.
+    lastStrongAt.forEach { (room, at) ->
+      if (now - at > ROOM_EXIT_MS && exitReported.add(room)) reportExit(room, at)
+    }
+    val best = passing.maxByOrNull { it.rssi } ?: return
     val room = best.id2.toInt()
     val code = best.id3.toInt()
     val rssi = best.rssi
@@ -357,9 +609,16 @@ object BeaconController : MonitorNotifier, RangeNotifier {
     if (!manual) {
       if (now - lastAttemptAt < MIN_ATTEMPT_INTERVAL_MS) return
       val accepted = acceptedAt[room]
-      if (accepted != null && now - accepted < config.cooldownSeconds * 1000L) return
+      if (accepted != null && now - accepted < heartbeatSeconds() * 1000L) return
       val rejected = rejectedThisVisit[room]
       if (rejected != null && (rejected.size >= MAX_REJECTIONS_PER_VISIT || code in rejected)) return
+      // Arriving (not already in the room): hear the beacon for a while first, so walking past the door is not enough.
+      val continuing = accepted != null && now - accepted < stayGapMs()
+      val wait = dwellMs()
+      if (!continuing && wait > 0 && now - (strongSince[room] ?: now) < wait) {
+        if (dwellLogged.add(room)) append("RANGE", "Room $room heard: checking in after ${wait / 1000} s in range (walking past does not count)")
+        return
+      }
     }
     manualPending = false
     inFlight = true
@@ -370,8 +629,6 @@ object BeaconController : MonitorNotifier, RangeNotifier {
       main.postDelayed({ finishCheckin(CheckinClient.mockResult(room, code, rssi, trigger)) }, MOCK_DELAY_MS)
       return
     }
-    val url = config.apiBaseUrl.trimEnd('/') + "/checkins"
-    val headers = config.headers
     val body = JSONObject()
       .put("user", config.userId)
       .put("room", room)
@@ -383,23 +640,54 @@ object BeaconController : MonitorNotifier, RangeNotifier {
       .put("os_version", Build.VERSION.RELEASE)
       .put("device_model", "${Build.MANUFACTURER} ${Build.MODEL}")
       .put("app_version", appVersion())
+      .put("heartbeat_s", heartbeatSeconds()) // this phone checks in again this often while in the room
+    send(body, room, code, rssi, trigger, retryOf = null)
+  }
+
+  /** POST on the background thread; the reply is handled on main. `retryOf`: the unsent check-in this sends again. */
+  private fun send(body: JSONObject, room: Int, code: Int, rssi: Int, trigger: String, retryOf: JSONObject?) {
+    val url = config.apiBaseUrl.trimEnd('/') + "/checkins"
+    val headers = config.headers
+    val student = config.userId
     val started = SystemClock.elapsedRealtime()
     io.execute {
       val response = CheckinClient.post(url, headers, body)
       val latency = SystemClock.elapsedRealtime() - started
-      main.post { finishCheckin(CheckinClient.interpret(response, room, code, rssi, trigger, latency)) }
+      main.post { finishCheckin(CheckinClient.interpret(response, room, code, rssi, trigger, latency), body, retryOf, student) }
     }
   }
 
-  private fun finishCheckin(result: JSONObject) {
+  private fun finishCheckin(result: JSONObject, body: JSONObject? = null, retryOf: JSONObject? = null, student: String? = null) {
     inFlight = false
+    val policy = result.optJSONObject("policy")
+    result.remove("policy")
     val room = result.getInt("room")
     val code = result.getInt("code")
     val accepted = result.getBoolean("accepted")
     val reason = result.getString("reason")
+    if (student != null && student != config.userId) {
+      // Another student signed in while this was on its way: it is not theirs.
+      append("CHECKIN", "Reply for the previous student ignored · $reason · room $room", result)
+      scheduleRetry()
+      return
+    }
+    if (policy != null) applyServerPolicy(policy)
+    val transient = isTransient(reason)
+    if (retryOf != null) {
+      result.put("delayed", true)
+      if (accepted || !transient) {
+        pending.remove(retryOf)
+      } else {
+        retryOf.put("attempts", retryOf.optInt("attempts") + 1)
+      }
+      store.savePending(pending)
+    } else if (!accepted && transient && body != null && !config.isMock) {
+      keepForLater(body, room, code, result.optInt("rssi"), result.optString("trigger"))
+    }
     if (accepted) {
       acceptedAt[room] = System.currentTimeMillis()
       store.saveAcceptedAt(acceptedAt)
+      if (pending.removeAll { it.optInt("room") == room }) store.savePending(pending) // this room is done
     } else if (reason == "invalid_code") {
       rejectedThisVisit.getOrPut(room) { mutableSetOf() }.add(code)
     }
@@ -407,15 +695,161 @@ object BeaconController : MonitorNotifier, RangeNotifier {
       lockedUntil = Time.parseIso(result.optString("lockedUntil")) ?: (System.currentTimeMillis() + 30 * 60_000L)
       store.lockedUntilMs = lockedUntil
     }
+    if ((reason == "locked" || reason == "unauthorized") && pending.isNotEmpty()) {
+      pending.clear() // cannot be delivered for this sign-in
+      store.savePending(pending)
+    }
+    val waiting = if (accepted) null else pending.firstOrNull { it.optInt("room") == room }
+    result.put("queued", waiting != null)
+    result.put("retryUntil", waiting?.let { Time.iso(it.optLong("heardAt") + PENDING_MAX_AGE_MS) } ?: JSONObject.NULL)
     lastCheckin = result
     store.lastCheckin = result
-    append("CHECKIN", if (accepted) "Accepted · room $room" else "Not accepted · $reason · room $room", result)
+    val message = when {
+      accepted && retryOf != null -> "Accepted (sent late) · room $room"
+      accepted -> "Accepted · room $room"
+      waiting != null -> "Not sent · $reason · room $room · kept, retrying until ${result.optString("retryUntil")}"
+      retryOf != null -> "Late check-in not accepted · $reason · room $room"
+      else -> "Not accepted · $reason · room $room"
+    }
+    append("CHECKIN", message, result)
     emit("onCheckin", result.toMap())
     if (reason == "unauthorized") {
       postAlert("Sign in again", "Your attendance session has expired. Open the app to sign in.")
     }
     stopManualRanging()
+    scheduleRetry()
     emitStatus()
+  }
+
+  // ── Leaving the room ───────────────────────────────────────────────────────────────────────
+
+  /**
+   * Tell the server the student left `room`, last heard at `lastHeardMs`, so the dashboard shows it at once. If this
+   * never arrives (no network, phone off), the server notices anyway when the repeated check-ins stop.
+   */
+  private fun reportExit(room: Int, lastHeardMs: Long) {
+    val accepted = acceptedAt[room] ?: return
+    if (System.currentTimeMillis() - accepted > EXIT_MAX_AGE_MS || !config.isComplete) return
+    if (config.isMock) {
+      append("EXIT", "Left room $room (mock mode: nothing sent)")
+      return
+    }
+    val body = JSONObject().put("room", room).put("observed_at", Time.iso(lastHeardMs))
+    sendExit(body, room, attempt = 0)
+  }
+
+  private fun sendExit(body: JSONObject, room: Int, attempt: Int) {
+    val url = config.apiBaseUrl.trimEnd('/') + "/exits"
+    val headers = config.headers
+    val student = config.userId
+    io.execute {
+      val response = CheckinClient.post(url, headers, body)
+      main.post {
+        if (student != config.userId) return@post
+        when {
+          response.httpStatus in 200..299 ->
+            append("EXIT", "Left room $room: told the server (last heard ${body.optString("observed_at")})")
+          (response.error != null || response.httpStatus >= 500) && attempt < EXIT_RETRY_DELAYS_MS.size ->
+            main.postDelayed({ sendExit(body, room, attempt + 1) }, EXIT_RETRY_DELAYS_MS[attempt])
+          else -> append(
+            "ERROR",
+            "Could not tell the server you left room $room (${response.error ?: "HTTP ${response.httpStatus}"}). " +
+              "It notices within ${stayGapMs() / 60_000} minutes anyway.",
+          )
+        }
+      }
+    }
+  }
+
+  // ── Unsent check-ins (no network when the beacon was heard) ─────────────────────────────
+
+  /** No reply, or the server or the network in between failed: worth sending again. A real answer is not. */
+  private fun isTransient(reason: String): Boolean {
+    if (reason == "network_error" || reason == "bad_response") return true
+    val status = reason.removePrefix("http_").takeIf { reason.startsWith("http_") }?.toIntOrNull() ?: return false
+    return status >= 500 || status == 408
+  }
+
+  /** Keeps the first unsent check-in per room (its time is the arrival), at most MAX_PENDING in all. */
+  private fun keepForLater(body: JSONObject, room: Int, code: Int, rssi: Int, trigger: String) {
+    if (pending.any { it.optInt("room") == room }) return
+    if (pending.size >= MAX_PENDING) pending.removeAt(0)
+    val heardAt = Time.parseIso(body.optString("observed_at")) ?: System.currentTimeMillis()
+    pending.add(
+      JSONObject()
+        .put("body", JSONObject(body.toString()))
+        .put("room", room).put("code", code).put("rssi", rssi).put("trigger", trigger)
+        .put("heardAt", heardAt).put("attempts", 0),
+    )
+    store.savePending(pending)
+  }
+
+  private fun scheduleRetry() {
+    main.removeCallbacks(retryRunnable)
+    val first = pending.firstOrNull() ?: return
+    main.postDelayed(retryRunnable, RETRY_DELAYS_MS[minOf(first.optInt("attempts"), RETRY_DELAYS_MS.size - 1)])
+  }
+
+  private fun retryPending() {
+    val now = System.currentTimeMillis()
+    val expired = pending.filter { now - it.optLong("heardAt") > PENDING_MAX_AGE_MS }
+    if (expired.isNotEmpty()) {
+      pending.removeAll(expired)
+      store.savePending(pending)
+      expired.forEach {
+        append("CHECKIN", "Gave up: room ${it.optInt("room")}, heard at ${Time.iso(it.optLong("heardAt"))}, could not be sent within 9 minutes (no connection)")
+      }
+      emitStatus()
+    }
+    val item = pending.firstOrNull() ?: return
+    if (!config.isComplete || config.isMock) {
+      scheduleRetry() // signed out for now: try again later (it expires by itself)
+      return
+    }
+    if (inFlight) {
+      main.postDelayed(retryRunnable, 2_000L)
+      return
+    }
+    val room = item.optInt("room")
+    val acceptedHere = acceptedAt[room]
+    if (acceptedHere != null && acceptedHere >= item.optLong("heardAt")) {
+      pending.remove(item) // a fresh check-in for this room got through meanwhile
+      store.savePending(pending)
+      scheduleRetry()
+      return
+    }
+    inFlight = true
+    val body = JSONObject(item.getJSONObject("body").toString()).put("delayed", true)
+    append("CHECKIN", "Sending a kept check-in again · room $room · attempt ${item.optInt("attempts") + 2}")
+    send(body, room, item.optInt("code"), item.optInt("rssi"), item.optString("trigger", "enter"), retryOf = item)
+  }
+
+  /** The cooldown, lock and unsent check-ins belong to one student. Another student signing in on this phone starts fresh. */
+  private fun switchStudentIfNeeded(userId: String) {
+    if (userId.isBlank()) return // signed out: keep them for when the same student signs in again
+    val owner = store.cooldownUser
+    if (owner == null) {
+      store.cooldownUser = userId // first start of this version: they belong to whoever is signed in
+      return
+    }
+    if (owner.equals(userId, ignoreCase = true)) return
+    store.cooldownUser = userId
+    val dropped = pending.size
+    acceptedAt.clear()
+    store.saveAcceptedAt(acceptedAt)
+    lockedUntil = 0L
+    store.lockedUntilMs = 0L
+    pending.clear()
+    store.savePending(pending)
+    main.removeCallbacks(retryRunnable)
+    resetVisit()
+    lastCheckin = null
+    store.lastCheckin = null
+    append(
+      "SYSTEM",
+      "Another student signed in ($userId): the wait after the previous student's check-in no longer applies" +
+        if (dropped > 0) "; $dropped unsent check-in(s) of the previous student dropped" else "",
+    )
   }
 
   // ── Permissions ────────────────────────────────────────────────────────────────────────────
@@ -449,39 +883,60 @@ object BeaconController : MonitorNotifier, RangeNotifier {
     }
   }
 
-  // ── Bluetooth on/off ───────────────────────────────────────────────────────────────────────
+  // ── Bluetooth and Location on/off ──────────────────────────────────────────────────────────
 
-  private val bluetoothReceiver = object : BroadcastReceiver() {
+  /**
+   * Turning Bluetooth off ends every Bluetooth scan on the phone, and Android does not restart them when it comes back
+   * on: the app must. Location off hides all beacons from this app. Both are common at night or to save battery.
+   */
+  private val systemReceiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-      when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
-        BluetoothAdapter.STATE_OFF -> {
-          append("SYSTEM", "Bluetooth turned off")
-          postAlert("Bluetooth is off", "Attendance cannot be detected until Bluetooth is turned on.")
+      when (intent.action) {
+        BluetoothAdapter.ACTION_STATE_CHANGED -> when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
+          BluetoothAdapter.STATE_OFF -> {
+            append("SYSTEM", "Bluetooth turned off")
+            postAlert(ALERT_NOTIFICATION_ID, "Bluetooth is off", "Attendance cannot be detected until Bluetooth is turned on.")
+          }
+          BluetoothAdapter.STATE_ON -> {
+            append("SYSTEM", "Bluetooth turned on")
+            notificationManager()?.cancel(ALERT_NOTIFICATION_ID)
+            main.postDelayed({ restartScanning("Bluetooth turned on", deferIfTooSoon = true) }, SETTLE_AFTER_SWITCH_MS)
+          }
         }
-        BluetoothAdapter.STATE_ON -> {
-          append("SYSTEM", "Bluetooth turned on")
-          notificationManager()?.cancel(ALERT_NOTIFICATION_ID)
+        LocationManager.PROVIDERS_CHANGED_ACTION -> {
+          val on = isLocationOn()
+          if (on == locationWasOn) return // fires once per provider; only the switch itself matters
+          locationWasOn = on
+          if (on) {
+            append("SYSTEM", "Location turned on")
+            notificationManager()?.cancel(LOCATION_ALERT_NOTIFICATION_ID)
+            main.postDelayed({ restartScanning("Location turned on", deferIfTooSoon = true) }, SETTLE_AFTER_SWITCH_MS)
+          } else {
+            append("SYSTEM", "Location turned off")
+            postAlert(LOCATION_ALERT_NOTIFICATION_ID, "Location is off", "Attendance cannot be detected until Location is turned on.")
+          }
         }
       }
       emitStatus()
     }
   }
 
-  private fun registerBluetoothReceiver() {
-    if (bluetoothReceiverRegistered) return
-    val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
+  private fun registerSystemReceiver() {
+    if (systemReceiverRegistered) return
+    locationWasOn = isLocationOn()
+    val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply { addAction(LocationManager.PROVIDERS_CHANGED_ACTION) }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      appContext.registerReceiver(bluetoothReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+      appContext.registerReceiver(systemReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
     } else {
-      appContext.registerReceiver(bluetoothReceiver, filter)
+      appContext.registerReceiver(systemReceiver, filter)
     }
-    bluetoothReceiverRegistered = true
+    systemReceiverRegistered = true
   }
 
-  private fun unregisterBluetoothReceiver() {
-    if (!bluetoothReceiverRegistered) return
-    runCatching { appContext.unregisterReceiver(bluetoothReceiver) }
-    bluetoothReceiverRegistered = false
+  private fun unregisterSystemReceiver() {
+    if (!systemReceiverRegistered) return
+    runCatching { appContext.unregisterReceiver(systemReceiver) }
+    systemReceiverRegistered = false
   }
 
   // ── Notifications ──────────────────────────────────────────────────────────────────────────
@@ -524,7 +979,10 @@ object BeaconController : MonitorNotifier, RangeNotifier {
     .setContentIntent(launchIntent())
     .build()
 
-  private fun postAlert(title: String, text: String) {
+  private fun postAlert(title: String, text: String) = postAlert(ALERT_NOTIFICATION_ID, title, text)
+
+  /** Location has its own id so "Bluetooth turned on" does not clear a "Location is off" warning. */
+  private fun postAlert(id: Int, title: String, text: String) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !granted(Manifest.permission.POST_NOTIFICATIONS)) return
     createChannels()
     val notification = builder(ALERT_CHANNEL)
@@ -534,7 +992,7 @@ object BeaconController : MonitorNotifier, RangeNotifier {
       .setAutoCancel(true)
       .setContentIntent(launchIntent())
       .build()
-    notificationManager()?.notify(ALERT_NOTIFICATION_ID, notification)
+    notificationManager()?.notify(id, notification)
   }
 
   // ── Plumbing ───────────────────────────────────────────────────────────────────────────────

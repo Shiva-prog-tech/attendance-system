@@ -1,5 +1,6 @@
 // Phase 1 test login (docs/05-server-crm-integration.md §3). Check-ins themselves are posted by native code.
-import { isPhoneLocalHost, normalizeBaseUrl, serverOrigin, type Session } from '../lib/session';
+import type { DetectionPolicy } from '../native/beacon';
+import { isPhoneLocalHost, normalizeBaseUrl, parsePolicy, serverOrigin, type Session } from '../lib/session';
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -8,7 +9,10 @@ export class ApiError extends Error {
   }
 }
 
-type TestLoginData = { token?: string; tester?: { id?: string; name?: string }; expires_at?: string };
+type TestLoginData = { token?: string; tester?: { id?: string; name?: string }; expires_at?: string; policy?: unknown };
+
+/** This phone, as the server registers it (one phone per student). */
+export type DeviceIdentity = { id: string; model: string; platform: string };
 
 /** Accepts the CRM envelope `{ success, message, data }` or a bare object. */
 export function parseTestLogin(body: unknown, testerId: string, apiBaseUrl: string): Session {
@@ -22,10 +26,11 @@ export function parseTestLogin(body: unknown, testerId: string, apiBaseUrl: stri
     apiBaseUrl,
     token: data.token,
     expiresAt: data.expires_at ?? null,
+    policy: parsePolicy(data.policy),
   };
 }
 
-export async function testLogin(apiBaseUrlInput: string, testerId: string, accessCode: string): Promise<Session> {
+export async function testLogin(apiBaseUrlInput: string, testerId: string, accessCode: string, device?: DeviceIdentity): Promise<Session> {
   const apiBaseUrl = normalizeBaseUrl(apiBaseUrlInput);
   if (!apiBaseUrl) throw new ApiError('Enter the server address shown on the dashboard (Settings → Phone access), for example 192.168.1.40', 0);
   const origin = serverOrigin(apiBaseUrl);
@@ -52,7 +57,11 @@ export async function testLogin(apiBaseUrlInput: string, testerId: string, acces
     response = await fetch(`${apiBaseUrl}/test-login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ tester_id: testerId.trim(), access_code: accessCode }),
+      body: JSON.stringify({
+        tester_id: testerId.trim(),
+        access_code: accessCode,
+        ...(device ? { device_id: device.id, device_model: device.model, platform: device.platform } : {}),
+      }),
       signal: controller.signal,
     });
   } catch {
@@ -78,4 +87,26 @@ export async function testLogin(apiBaseUrlInput: string, testerId: string, acces
     throw new ApiError(message ?? `Server error (HTTP ${response.status})`, response.status);
   }
   return parseTestLogin(body, testerId.trim(), apiBaseUrl);
+}
+
+/** The server's current detection rules, or null if it cannot be reached or sends none (never throws). */
+export async function fetchPolicy(session: Session): Promise<DetectionPolicy | null> {
+  if (session.mode !== 'test' || !session.token) return null;
+  const apiBaseUrl = normalizeBaseUrl(session.apiBaseUrl);
+  if (!apiBaseUrl) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const response = await fetch(`${apiBaseUrl}/policy`, {
+      headers: { Accept: 'application/json', Authorization: `Bearer ${session.token}` },
+      signal: controller.signal,
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { data?: unknown };
+    return parsePolicy(body?.data);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }

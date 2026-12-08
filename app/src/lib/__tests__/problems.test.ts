@@ -23,6 +23,7 @@ const okPerms: PermissionSnapshot = {
   bluetoothScan: 'granted',
   bluetoothStatus: 'notApplicable',
   notifications: 'granted',
+  backgroundRunning: 'granted',
 };
 
 const ids = (status: BeaconStatus | null, perms: PermissionSnapshot | null, platform: 'ios' | 'android' = 'android') =>
@@ -66,6 +67,24 @@ describe('findProblems', () => {
     expect(android[0]?.severity).toBe('blocking');
     expect(ios[0]?.severity).toBe('warning');
     expect(notifiableProblems(android)).toEqual([]); // cannot notify about notifications being off
+  });
+
+  it('flags the Location switch being off as blocking (the native code notifies, not JS)', () => {
+    const problems = findProblems({ ...okStatus, locationServices: false }, okPerms, 'android');
+    expect(problems.map((p) => p.id)).toEqual(['location-off']);
+    expect(problems[0]?.severity).toBe('blocking');
+    expect(notifiableProblems(problems)).toEqual([]);
+    expect(ids({ ...okStatus, locationServices: true }, okPerms)).toEqual([]);
+    expect(ids(okStatus, okPerms, 'ios')).toEqual([]); // iOS does not report the switch
+  });
+
+  it('warns (without a notification) when battery saving may stop the app on Android', () => {
+    const problems = findProblems(okStatus, { ...okPerms, backgroundRunning: 'denied' }, 'android');
+    expect(problems.map((p) => p.id)).toEqual(['battery-optimised']);
+    expect(problems[0]?.severity).toBe('warning');
+    expect(notifiableProblems(problems)).toEqual([]);
+    expect(ids(okStatus, { ...okPerms, backgroundRunning: 'notApplicable' }, 'android')).toEqual([]);
+    expect(ids(okStatus, { ...okPerms, backgroundRunning: 'denied' }, 'ios')).toEqual([]);
   });
 
   it('reports stopped detection, expired session and lockout', () => {

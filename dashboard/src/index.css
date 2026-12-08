@@ -11,12 +11,14 @@
   --color-axis: #c2c2c2;         /* chart baseline */
   --color-good-text: #006c10;    /* positive text (never the series green) */
   --color-bad-text: #b42324;     /* negative text */
+  --color-late-text: #8a5a00;    /* amber text on white (the late series colour is too light for text) */
 
   --color-present: #0aac23;
   --color-late: #fbb315;
   --color-absent: #dc3c3d;
   --color-excused: #257de0;
   --color-pending: #a8adb5;
+  --color-partial: #8b5cf6;
 
   --animate-pop: pop 420ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
   --animate-slide-in: slide-in 320ms cubic-bezier(0.2, 0.8, 0.2, 1);

@@ -12,7 +12,7 @@ import { STATUS } from '../lib/status';
 import type { DayView, Status } from '../lib/types';
 
 type Sort = 'name' | 'arrival' | 'status';
-const STATUS_RANK: Record<Status, number> = { pending: 0, absent: 1, late: 2, present: 3, excused: 4, off: 5 };
+const STATUS_RANK: Record<Status, number> = { pending: 0, absent: 1, partial: 2, late: 3, present: 4, excused: 5, off: 6 };
 
 export function Students() {
   const [date, setDate] = useState(todayKey());
@@ -46,7 +46,7 @@ export function Students() {
       if (sort === 'status') return STATUS_RANK[a.status] - STATUS_RANK[b.status] || a.name.localeCompare(b.name);
       return a.name.localeCompare(b.name);
     });
-  const chips: ('all' | Status)[] = ['all', ...(['present', 'late', 'pending', 'absent', 'excused', 'off'] as Status[]).filter((s) => counts[s])];
+  const chips: ('all' | Status)[] = ['all', ...(['present', 'late', 'partial', 'pending', 'absent', 'excused', 'off'] as Status[]).filter((s) => counts[s])];
   const exportHref = `/api/v1/admin/reports/export.csv?from=${date}&to=${date}`;
 
   return (

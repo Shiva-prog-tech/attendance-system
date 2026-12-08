@@ -18,6 +18,13 @@ final class BeaconController: NSObject, CLLocationManagerDelegate, CBCentralMana
   private static let backgroundWindow: TimeInterval = 25
   private static let manualTimeout: TimeInterval = 15
   private static let defaultLock: TimeInterval = 30 * 60
+  /// A check-in that could not be sent (no network) is kept and retried this long; the server accepts it for 10 min.
+  private static let pendingMaxAge: TimeInterval = 9 * 60
+  private static let maxPending = 5
+  /// Wait before each retry: 15 s, 30 s, then every minute (while iOS lets the app run).
+  private static let retryDelays: [TimeInterval] = [15, 30, 60]
+  /// Leaving is reported only for a room with an accepted check-in this recent.
+  private static let exitMaxAge: TimeInterval = 12 * 3600
 
   /// Set by ImsBeaconModule while the JS runtime is alive.
   var emitter: ((String, [String: Any]) -> Void)?
@@ -47,6 +54,9 @@ final class BeaconController: NSObject, CLLocationManagerDelegate, CBCentralMana
   private var bootstrapped = false
   private var lastLoggedAuth: String?
   private var lastLoggedBluetooth: String?
+  /// Unsent check-ins: { id, body, room, code, rssi, trigger, heardAt (s since 1970), attempts }, oldest first.
+  private var pending: [[String: Any]]
+  private var retryGeneration = 0
 
   private override init() {
     let store = BeaconStore()
@@ -56,6 +66,7 @@ final class BeaconController: NSObject, CLLocationManagerDelegate, CBCentralMana
     lockedUntil = store.lockedUntil
     lastBeacon = store.lastBeacon
     lastCheckin = store.lastCheckin
+    pending = store.pending
     super.init()
   }
 
@@ -81,6 +92,7 @@ final class BeaconController: NSObject, CLLocationManagerDelegate, CBCentralMana
     if store.enabled && config.isComplete {
       startMonitoring(reason: "app launched")
     }
+    if !pending.isEmpty { scheduleRetry(after: 2) }
   }
 
   // MARK: - Module API
@@ -93,6 +105,7 @@ final class BeaconController: NSObject, CLLocationManagerDelegate, CBCentralMana
     let previous = config
     config = newConfig
     store.saveConfig(newConfig)
+    switchStudentIfNeeded(newConfig.userId)
     if previous != newConfig {
       // Never log header values: they hold the auth token.
       append("SYSTEM", "Configuration updated", [
@@ -180,6 +193,7 @@ final class BeaconController: NSObject, CLLocationManagerDelegate, CBCentralMana
       "lastBeacon": lastBeacon ?? NSNull(),
       "lastCheckin": lastCheckin ?? NSNull(),
       "lockedUntil": locked,
+      "pendingCheckins": pending.count,
     ]
   }
 
@@ -289,13 +303,14 @@ final class BeaconController: NSObject, CLLocationManagerDelegate, CBCentralMana
         manager.requestState(for: region)
       }
     }
+    if !pending.isEmpty { scheduleRetry(after: 1) }
     emitStatus()
   }
 
   @objc private func appDidEnterBackground() {
     guard ranging else { return }
     if let room = lastBeacon?["room"] as? Int, let at = acceptedAt[room],
-       Date().timeIntervalSince(at) < TimeInterval(config.cooldownSeconds), !manualPending {
+       Date().timeIntervalSince(at) < TimeInterval(heartbeatSeconds()), !manualPending {
       stopRanging() // already checked in here; save battery
     } else {
       beginBackgroundWindow()
@@ -330,12 +345,23 @@ final class BeaconController: NSObject, CLLocationManagerDelegate, CBCentralMana
       if changed { emitStatus() }
     case .outside:
       let changed = regionState != "outside"
+      if regionState == "inside" {
+        // Left: tell the server, so the time in the room ends here. iPhones cannot repeat check-ins in the background,
+        // so the server keeps an iPhone student "in the room" until this arrives.
+        if !isAppActive { beginBackgroundWindow() }
+        reportExit()
+      }
       regionState = "outside"
       resetVisit()
       stopRangingUnlessNeeded()
       if changed {
         append("STATE", "Region state: outside")
         emitStatus()
+      }
+      // iOS woke the app for leaving: a chance to deliver a check-in kept for lack of network.
+      if !pending.isEmpty {
+        if !isAppActive { beginBackgroundWindow() }
+        scheduleRetry(after: 1)
       }
     case .unknown:
       break
@@ -345,7 +371,8 @@ final class BeaconController: NSObject, CLLocationManagerDelegate, CBCentralMana
   }
 
   func locationManager(_ manager: CLLocationManager, didRange beacons: [CLBeacon], satisfying beaconConstraint: CLBeaconIdentityConstraint) {
-    let candidates = beacons.filter { $0.rssi != 0 && $0.rssi >= config.minRssi }
+    // Only readings at the room's required signal count: the corridor and the next room are ignored.
+    let candidates = beacons.filter { $0.rssi != 0 && $0.rssi >= minRssiFor($0.major.intValue) }
     guard let best = candidates.max(by: { $0.rssi < $1.rssi }) else { return }
     let room = best.major.intValue
     let code = best.minor.intValue
@@ -426,7 +453,7 @@ final class BeaconController: NSObject, CLLocationManagerDelegate, CBCentralMana
     }
     if !manual {
       if now.timeIntervalSince(lastAttemptAt) < BeaconController.minAttemptInterval { return }
-      if let accepted = acceptedAt[room], now.timeIntervalSince(accepted) < TimeInterval(config.cooldownSeconds) {
+      if let accepted = acceptedAt[room], now.timeIntervalSince(accepted) < TimeInterval(heartbeatSeconds()) {
         if !isAppActive { stopRangingUnlessNeeded() } // nothing to do here in the background
         return
       }
@@ -456,22 +483,54 @@ final class BeaconController: NSObject, CLLocationManagerDelegate, CBCentralMana
       "os_version": UIDevice.current.systemVersion,
       "device_model": deviceModel(),
       "app_version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown",
+      // 0: this phone cannot repeat check-ins in the background; the server waits for the exit instead.
+      "heartbeat_s": 0,
     ]
+    send(body: body, room: room, code: code, rssi: rssi, trigger: trigger, retryId: nil)
+  }
+
+  /// POST in the background; the reply is handled on main. `retryId`: the unsent check-in this sends again.
+  private func send(body: [String: Any], room: Int, code: Int, rssi: Int, trigger: String, retryId: String?) {
+    let student = config.userId
     CheckinClient.post(baseUrl: config.apiBaseUrl, headers: config.headers, body: body,
                        room: room, code: code, rssi: rssi, trigger: trigger) { [weak self] result in
-      DispatchQueue.main.async { self?.finishCheckin(result) }
+      DispatchQueue.main.async { self?.finishCheckin(result, body: body, retryId: retryId, student: student) }
     }
   }
 
-  private func finishCheckin(_ result: [String: Any]) {
+  private func finishCheckin(_ reply: [String: Any], body: [String: Any]? = nil, retryId: String? = nil, student: String? = nil) {
     inFlight = false
+    var result = reply
+    let policy = result.removeValue(forKey: "policy") as? [String: Any]
     let room = result["room"] as? Int ?? -1
     let code = result["code"] as? Int ?? -1
     let accepted = result["accepted"] as? Bool ?? false
     let reason = result["reason"] as? String ?? "unknown"
+    if let student = student, student != config.userId {
+      // Another student signed in while this was on its way: it is not theirs.
+      append("CHECKIN", "Reply for the previous student ignored · \(reason) · room \(room)", result)
+      scheduleRetry()
+      return
+    }
+    if let policy = policy { applyServerPolicy(policy) }
+    let transient = BeaconController.isTransient(reason)
+    if let retryId = retryId {
+      result["delayed"] = true
+      if accepted || !transient {
+        pending.removeAll { ($0["id"] as? String) == retryId }
+      } else if let index = pending.firstIndex(where: { ($0["id"] as? String) == retryId }) {
+        pending[index]["attempts"] = (pending[index]["attempts"] as? Int ?? 0) + 1
+      }
+      store.pending = pending
+    } else if !accepted && transient && !config.isMock, let body = body {
+      keepForLater(body: body, room: room, code: code, rssi: result["rssi"] as? Int ?? 0, trigger: result["trigger"] as? String ?? "enter")
+    }
     if accepted {
       acceptedAt[room] = Date()
       store.saveAcceptedAt(acceptedAt)
+      let before = pending.count
+      pending.removeAll { ($0["room"] as? Int) == room } // this room is done
+      if pending.count != before { store.pending = pending }
     } else if reason == "invalid_code" {
       rejectedThisVisit[room, default: []].insert(code)
     }
@@ -479,9 +538,32 @@ final class BeaconController: NSObject, CLLocationManagerDelegate, CBCentralMana
       lockedUntil = Time.parse(result["lockedUntil"] as? String) ?? Date().addingTimeInterval(BeaconController.defaultLock)
       store.lockedUntil = lockedUntil
     }
+    if (reason == "locked" || reason == "unauthorized") && !pending.isEmpty {
+      pending.removeAll() // cannot be delivered for this sign-in
+      store.pending = pending
+    }
+    let waiting: [String: Any]? = accepted ? nil : pending.first(where: { ($0["room"] as? Int) == room })
+    var retryUntil: String?
+    if let waiting = waiting, let heard = waiting["heardAt"] as? Double {
+      retryUntil = Time.iso(Date(timeIntervalSince1970: heard).addingTimeInterval(BeaconController.pendingMaxAge))
+    }
+    result["queued"] = waiting != nil
+    if let retryUntil = retryUntil { result["retryUntil"] = retryUntil } else { result["retryUntil"] = NSNull() }
     lastCheckin = result
     store.lastCheckin = result
-    append("CHECKIN", accepted ? "Accepted · room \(room)" : "Not accepted · \(reason) · room \(room)", result)
+    let message: String
+    if accepted && retryId != nil {
+      message = "Accepted (sent late) · room \(room)"
+    } else if accepted {
+      message = "Accepted · room \(room)"
+    } else if waiting != nil {
+      message = "Not sent · \(reason) · room \(room) · kept, retrying until \(retryUntil ?? "?")"
+    } else if retryId != nil {
+      message = "Late check-in not accepted · \(reason) · room \(room)"
+    } else {
+      message = "Not accepted · \(reason) · room \(room)"
+    }
+    append("CHECKIN", message, result)
     emit("onCheckin", result)
     if reason == "unauthorized" {
       postAlert(title: "Sign in again", body: "Your attendance session has expired. Open the app to sign in.")
@@ -491,7 +573,150 @@ final class BeaconController: NSObject, CLLocationManagerDelegate, CBCentralMana
     } else if regionState != "inside" {
       stopRangingUnlessNeeded() // a manual check-in outside the region is done
     }
+    if !pending.isEmpty && !isAppActive { beginBackgroundWindow() } // a little time for the next retry
+    scheduleRetry()
     emitStatus()
+  }
+
+  // MARK: - Rules from the server
+
+  /// Check in again this often while the app runs in the room: the server's interval, else the configured cooldown.
+  private func heartbeatSeconds() -> Int {
+    if let seconds = config.policy?.heartbeatSeconds, seconds > 0 { return seconds }
+    return config.cooldownSeconds
+  }
+
+  /// Weakest reading that counts for a room: the room's limit from the server, never looser than the app setting.
+  private func minRssiFor(_ room: Int) -> Int {
+    max(config.minRssi, config.policy?.roomMinRssi[room] ?? -127)
+  }
+
+  private func applyServerPolicy(_ json: [String: Any]) {
+    let merged = DetectionPolicy.mergeServer(config.policy, json)
+    guard merged != config.policy else { return }
+    config.policy = merged
+    store.saveConfig(config)
+    append("SYSTEM", "Rules from the server updated", merged.toJson())
+  }
+
+  // MARK: - Leaving the room
+
+  /// Tell the server the student left the room last heard. If this never arrives, the day counts until class ends.
+  private func reportExit() {
+    guard config.isComplete, let reading = lastBeacon, let room = reading["room"] as? Int,
+          let accepted = acceptedAt[room], Date().timeIntervalSince(accepted) < BeaconController.exitMaxAge else { return }
+    if config.isMock {
+      append("EXIT", "Left room \(room) (mock mode: nothing sent)")
+      return
+    }
+    let body: [String: Any] = ["room": room, "observed_at": reading["seenAt"] as? String ?? Time.iso()]
+    let student = config.userId
+    CheckinClient.postExit(baseUrl: config.apiBaseUrl, headers: config.headers, body: body) { [weak self] status, error in
+      DispatchQueue.main.async {
+        guard let self = self, student == self.config.userId else { return }
+        if (200...299).contains(status) {
+          self.append("EXIT", "Left room \(room): told the server")
+        } else {
+          self.append("ERROR", "Could not tell the server you left room \(room): \(error ?? "HTTP \(status)")")
+        }
+      }
+    }
+  }
+
+  // MARK: - Unsent check-ins (no network when the beacon was heard)
+
+  /// No reply, or the server or the network in between failed: worth sending again. A real answer is not.
+  private static func isTransient(_ reason: String) -> Bool {
+    if reason == "network_error" || reason == "bad_response" { return true }
+    guard reason.hasPrefix("http_"), let status = Int(reason.dropFirst(5)) else { return false }
+    return status >= 500 || status == 408
+  }
+
+  /// Keeps the first unsent check-in per room (its time is the arrival), at most maxPending in all.
+  private func keepForLater(body: [String: Any], room: Int, code: Int, rssi: Int, trigger: String) {
+    if pending.contains(where: { ($0["room"] as? Int) == room }) { return }
+    if pending.count >= BeaconController.maxPending { pending.removeFirst() }
+    let heard = Time.parse(body["observed_at"] as? String) ?? Date()
+    pending.append([
+      "id": UUID().uuidString, "body": body, "room": room, "code": code, "rssi": rssi, "trigger": trigger,
+      "heardAt": heard.timeIntervalSince1970, "attempts": 0,
+    ])
+    store.pending = pending
+  }
+
+  private func scheduleRetry(after delay: TimeInterval? = nil) {
+    retryGeneration += 1
+    guard let first = pending.first else { return }
+    let attempts = first["attempts"] as? Int ?? 0
+    let wait = delay ?? BeaconController.retryDelays[min(attempts, BeaconController.retryDelays.count - 1)]
+    let generation = retryGeneration
+    DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+      guard let self = self, self.retryGeneration == generation else { return }
+      self.retryPending()
+    }
+  }
+
+  private func retryPending() {
+    let now = Date().timeIntervalSince1970
+    let expired = pending.filter { now - ($0["heardAt"] as? Double ?? 0) > BeaconController.pendingMaxAge }
+    if !expired.isEmpty {
+      let ids = Set(expired.compactMap { $0["id"] as? String })
+      pending.removeAll { ids.contains($0["id"] as? String ?? "") }
+      store.pending = pending
+      for item in expired {
+        let heard = Time.iso(Date(timeIntervalSince1970: item["heardAt"] as? Double ?? 0))
+        append("CHECKIN", "Gave up: room \(item["room"] as? Int ?? -1), heard at \(heard), could not be sent within 9 minutes (no connection)")
+      }
+      emitStatus()
+    }
+    guard let item = pending.first, let id = item["id"] as? String else { return }
+    guard config.isComplete, !config.isMock else {
+      scheduleRetry() // signed out for now: try again later (it expires by itself)
+      return
+    }
+    if inFlight {
+      scheduleRetry(after: 2)
+      return
+    }
+    let room = item["room"] as? Int ?? -1
+    let stale = (acceptedAt[room]?.timeIntervalSince1970 ?? 0) >= (item["heardAt"] as? Double ?? 0)
+    guard !stale, var body = item["body"] as? [String: Any] else {
+      pending.removeAll { ($0["id"] as? String) == id } // a fresh check-in for this room got through meanwhile
+      store.pending = pending
+      scheduleRetry()
+      return
+    }
+    body["delayed"] = true
+    inFlight = true
+    if !isAppActive { beginBackgroundWindow() }
+    append("CHECKIN", "Sending a kept check-in again · room \(room) · attempt \((item["attempts"] as? Int ?? 0) + 2)")
+    send(body: body, room: room, code: item["code"] as? Int ?? 0, rssi: item["rssi"] as? Int ?? 0,
+         trigger: item["trigger"] as? String ?? "enter", retryId: id)
+  }
+
+  /// The cooldown, lock and unsent check-ins belong to one student. Another student signing in on this phone starts fresh.
+  private func switchStudentIfNeeded(_ userId: String) {
+    guard !userId.isEmpty else { return } // signed out: keep them for when the same student signs in again
+    guard let owner = store.cooldownUser else {
+      store.cooldownUser = userId // first start of this version: they belong to whoever is signed in
+      return
+    }
+    if owner.caseInsensitiveCompare(userId) == .orderedSame { return }
+    store.cooldownUser = userId
+    let dropped = pending.count
+    acceptedAt.removeAll()
+    store.saveAcceptedAt(acceptedAt)
+    lockedUntil = nil
+    store.lockedUntil = nil
+    pending.removeAll()
+    store.pending = pending
+    retryGeneration += 1
+    resetVisit()
+    lastCheckin = nil
+    store.lastCheckin = nil
+    var note = "Another student signed in (\(userId)): the wait after the previous student's check-in no longer applies"
+    if dropped > 0 { note += "; \(dropped) unsent check-in(s) of the previous student dropped" }
+    append("SYSTEM", note)
   }
 
   // MARK: - Helpers

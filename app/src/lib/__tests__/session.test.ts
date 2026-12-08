@@ -4,6 +4,8 @@ import {
   isValidUuid,
   isPhoneLocalHost,
   normalizeBaseUrl,
+  parsePolicy,
+  samePolicy,
   serverOrigin,
   signedOutNativeConfig,
   validateSettings,
@@ -21,6 +23,29 @@ const testSession: Session = {
   token: 'tok123',
   expiresAt: null,
 };
+
+describe('server detection rules', () => {
+  const raw = { heartbeat_seconds: 300, dwell_seconds: 30, stay_gap_seconds: 660, rooms: [{ room: 1, min_rssi: -80 }, { room: 2, min_rssi: null }] };
+
+  it('reads the server policy; rooms without a limit are left out', () => {
+    expect(parsePolicy(raw)).toEqual({ heartbeatSeconds: 300, dwellSeconds: 30, stayGapSeconds: 660, roomMinRssi: { '1': -80 } });
+    expect(parsePolicy(undefined)).toBeNull(); // older server
+    expect(parsePolicy({ rooms: [] })).toBeNull();
+  });
+
+  it('the server interval replaces the local cooldown, and the rules reach the native module', () => {
+    const policy = parsePolicy(raw)!;
+    const c = buildNativeConfig({ ...testSession, policy }, settings);
+    expect(c.cooldownSeconds).toBe(300);
+    expect(c.policy).toEqual(policy);
+    expect(c.minRssi).toBe(-100); // the student's own setting can only add to the room limit (native takes the stricter)
+    expect(buildNativeConfig(testSession, settings).cooldownSeconds).toBe(600);
+    expect(buildNativeConfig({ ...testSession, mode: 'mock', apiBaseUrl: 'mock', token: null, policy }, settings).policy).toBeNull();
+    expect(signedOutNativeConfig(settings).policy).toBeNull();
+    expect(samePolicy(policy, parsePolicy(raw))).toBe(true);
+    expect(samePolicy(policy, { ...policy, roomMinRssi: {} })).toBe(false);
+  });
+});
 
 describe('buildNativeConfig', () => {
   it('sends the bearer token and a normalised URL in test mode', () => {

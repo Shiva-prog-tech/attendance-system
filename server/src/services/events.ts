@@ -10,14 +10,25 @@ export interface CheckinEvent {
   simulated: boolean;
   firstToday: boolean;
   status: string | null;
+  /** Sent late by the phone (no network when it heard the beacon), in seconds; null when sent at once. */
+  delayedSeconds?: number | null;
   student: { studentId: string; name: string; program: string } | null;
   gate: { roomId: number; name: string } | null;
+}
+/** A phone reported leaving the room. */
+export interface ExitEvent {
+  type: 'exit';
+  at: string;
+  leftAt: string;
+  status: string | null;
+  student: { studentId: string; name: string; program: string };
+  gate: { roomId: number; name: string };
 }
 export interface ChangeEvent {
   type: 'change';
   what: 'attendance' | 'students' | 'gates' | 'settings';
 }
-export type LiveEvent = CheckinEvent | ChangeEvent;
+export type LiveEvent = CheckinEvent | ExitEvent | ChangeEvent;
 
 const bus = new EventEmitter();
 bus.setMaxListeners(200);

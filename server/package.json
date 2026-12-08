@@ -12,7 +12,8 @@
     "seed": "tsx src/seed.ts",
     "reset": "tsx src/reset.ts",
     "test": "node --import tsx --test test/*.test.ts",
-    "mongo": "node scripts/mongo.mjs"
+    "mongo": "node scripts/mongo.mjs",
+    "sync-vectors": "tsx scripts/syncVectors.ts"
   },
   "engines": {
     "node": ">=22"

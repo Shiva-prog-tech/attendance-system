@@ -1,6 +1,7 @@
 package expo.modules.imsbeacon
 
 import android.content.Context
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -26,6 +27,7 @@ internal class BeaconStore(context: Context) {
       minRssi = prefs.getInt(K_MIN_RSSI, d.minRssi),
       notificationTitle = prefs.getString(K_TITLE, d.notificationTitle) ?: d.notificationTitle,
       notificationText = prefs.getString(K_TEXT, d.notificationText) ?: d.notificationText,
+      policy = prefs.getString(K_POLICY, null)?.let { runCatching { DetectionPolicy.fromJson(JSONObject(it)) }.getOrNull() },
     )
   }
 
@@ -39,6 +41,7 @@ internal class BeaconStore(context: Context) {
       .putInt(K_MIN_RSSI, c.minRssi)
       .putString(K_TITLE, c.notificationTitle)
       .putString(K_TEXT, c.notificationText)
+      .putString(K_POLICY, c.policy?.toJson()?.toString())
       .apply()
   }
 
@@ -62,6 +65,21 @@ internal class BeaconStore(context: Context) {
     prefs.edit().putString(K_ACCEPTED, json.toString()).apply()
   }
 
+  /** The student the cooldown, lock and unsent check-ins belong to. Another student signing in starts fresh. */
+  var cooldownUser: String?
+    get() = prefs.getString(K_COOLDOWN_USER, null)
+    set(value) = prefs.edit().putString(K_COOLDOWN_USER, value).apply()
+
+  /** Check-ins heard but not delivered yet (no network), oldest first. Survives the app being closed. */
+  fun loadPending(): MutableList<JSONObject> = runCatching {
+    val array = JSONArray(prefs.getString(K_PENDING, "[]") ?: "[]")
+    (0 until array.length()).map { array.getJSONObject(it) }.toMutableList()
+  }.getOrDefault(mutableListOf())
+
+  fun savePending(list: List<JSONObject>) {
+    prefs.edit().putString(K_PENDING, JSONArray(list).toString()).apply()
+  }
+
   var lastBeacon: JSONObject?
     get() = prefs.getString(K_LAST_BEACON, null)?.let { runCatching { JSONObject(it) }.getOrNull() }
     set(value) = prefs.edit().putString(K_LAST_BEACON, value?.toString()).apply()
@@ -79,10 +97,13 @@ internal class BeaconStore(context: Context) {
     const val K_MIN_RSSI = "minRssi"
     const val K_TITLE = "notificationTitle"
     const val K_TEXT = "notificationText"
+    const val K_POLICY = "policy"
     const val K_ENABLED = "enabled"
     const val K_LOCKED_UNTIL = "lockedUntil"
     const val K_ACCEPTED = "acceptedAt"
     const val K_LAST_BEACON = "lastBeacon"
     const val K_LAST_CHECKIN = "lastCheckin"
+    const val K_COOLDOWN_USER = "cooldownUser"
+    const val K_PENDING = "pendingCheckins"
   }
 }
