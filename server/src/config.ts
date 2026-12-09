@@ -33,6 +33,9 @@ export const config = {
   heartbeatSeconds: Math.min(900, Math.max(60, Number(process.env.HEARTBEAT_SECONDS ?? 300) || 300)),
   // A phone checks in only after hearing the beacon this long without a break: walking past the door is not enough.
   dwellSeconds: Math.min(300, Math.max(0, Number(process.env.DWELL_SECONDS ?? 30) || 0)),
+  // Check-ins from older apps are refused (426 update_app). 0.1.5 judges the signal on a 10-second median; older
+  // apps sent single readings, so one stray strong reading in the corridor could check a student in.
+  minAppVersion: (process.env.MIN_APP_VERSION ?? '0.1.5').trim(),
   // Enables the "Simulate arrivals" demo button and API. On by default on a laptop, off in production.
   demoMode: process.env.DEMO_MODE ? process.env.DEMO_MODE === 'true' : !isProduction,
   isProduction,

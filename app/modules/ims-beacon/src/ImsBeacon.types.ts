@@ -49,7 +49,16 @@ export type BeaconConfig = {
 export type BeaconReading = {
   room: number; // iBeacon major
   code: number; // iBeacon minor (rotating code)
+  /** Median over the last 10 seconds (single readings jump by 10 dB); the latest reading while there are fewer than 3. */
   rssi: number;
+  /** This scan's reading. */
+  latestRssi?: number;
+  /** Readings in the 10-second window. */
+  samples?: number;
+  /** Weakest median that counts for this room (the server's limit, or the app setting). */
+  minRssi?: number;
+  /** The median reaches minRssi: this room can check the student in. False: heard, shown, not used. */
+  inRange?: boolean;
   seenAt: string; // ISO-8601
 };
 

@@ -66,7 +66,7 @@ export default function SettingsScreen() {
             <Row label="Check-in repeats every" value={`${Math.round(session.policy.heartbeatSeconds / 60)} min (set by your centre)`} />
             <Row label="Wait before checking in" value={`${session.policy.dwellSeconds} s in range (set by your centre)`} />
             {Object.entries(session.policy.roomMinRssi).map(([room, min]) => (
-              <Row key={room} label={`Room ${room} needs`} value={`${min} dBm or stronger`} />
+              <Row key={room} label={`Room ${room} needs`} value={`${min} dBm or stronger (10 s median)`} />
             ))}
           </>
         ) : (

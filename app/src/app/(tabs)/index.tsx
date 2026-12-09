@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { Platform, RefreshControl, ScrollView, Text, View } from 'react-native';
 
 import { Button, Card, Notice, Pill, Row, colors, styles, type Tone } from '../../components/ui';
-import { formatAgo, formatClock, reasonLabel, rssiLabel } from '../../lib/format';
+import { formatAgo, formatClock, rangeLabel, reasonLabel, rssiLabel } from '../../lib/format';
 import type { Problem } from '../../lib/problems';
 import type { BeaconStatus } from '../../native/beacon';
 import { openBluetoothSettings, openLocationSettings, requestBackgroundRunning } from '../../services/permissions';
@@ -132,7 +132,8 @@ export default function StatusScreen() {
           <>
             <Row label="Room (major)" value={String(beacon.room)} mono />
             <Row label="Code (minor)" value={String(beacon.code)} mono />
-            <Row label="Signal" value={`${beacon.rssi} dBm · ${rssiLabel(beacon.rssi)}`} mono />
+            <Row label="Signal (10 s median)" value={`${beacon.rssi} dBm · ${rssiLabel(beacon.rssi)}`} mono />
+            {rangeLabel(beacon) ? <Row label="Counts for check-in" value={rangeLabel(beacon)!} mono /> : null}
             <Row label="Seen" value={`${formatClock(beacon.seenAt)} · ${formatAgo(beacon.seenAt, now)}`} mono />
           </>
         ) : (

@@ -25,6 +25,10 @@ final class BeaconController: NSObject, CLLocationManagerDelegate, CBCentralMana
   private static let retryDelays: [TimeInterval] = [15, 30, 60]
   /// Leaving is reported only for a room with an accepted check-in this recent.
   private static let exitMaxAge: TimeInterval = 12 * 3600
+  /// Signal strength jumps by 10 dB or more between readings: decisions use each room's median over this window...
+  private static let rssiWindow: TimeInterval = 10
+  /// ...once it holds this many readings (iOS ranges about once a second), so one stray reading never decides.
+  private static let rssiMinSamples = 3
 
   /// Set by ImsBeaconModule while the JS runtime is alive.
   var emitter: ((String, [String: Any]) -> Void)?
@@ -45,6 +49,8 @@ final class BeaconController: NSObject, CLLocationManagerDelegate, CBCentralMana
   private var lastAttemptAt = Date.distantPast
   private var attemptsThisVisit = 0
   private var rejectedThisVisit: [Int: Set<Int>] = [:]
+  /// room → recent readings (time, RSSI), oldest first, at most rssiWindow old.
+  private var rssiWindows: [Int: [(Date, Int)]] = [:]
   private var acceptedAt: [Int: Date]
   private var lockedUntil: Date?
   private var manualPending = false
@@ -270,6 +276,19 @@ final class BeaconController: NSObject, CLLocationManagerDelegate, CBCentralMana
     attemptsThisVisit = 0
     rejectedThisVisit.removeAll()
     lastRangeLogKey = nil
+    rssiWindows.removeAll()
+  }
+
+  /// Adds this ranging's reading for a room (nil: not heard), drops readings older than the window, and returns the
+  /// median of what is left (the weaker middle one for an even count). Nil while the window has too few readings.
+  private func medianRssi(room: Int, now: Date, rssi: Int?) -> Int? {
+    var window = rssiWindows[room] ?? []
+    if let rssi = rssi { window.append((now, rssi)) }
+    window.removeAll { now.timeIntervalSince($0.0) > BeaconController.rssiWindow }
+    rssiWindows[room] = window.isEmpty ? nil : window
+    guard window.count >= BeaconController.rssiMinSamples else { return nil }
+    let sorted = window.map { $0.1 }.sorted()
+    return sorted[(sorted.count - 1) / 2]
   }
 
   // MARK: - Background time
@@ -371,23 +390,55 @@ final class BeaconController: NSObject, CLLocationManagerDelegate, CBCentralMana
   }
 
   func locationManager(_ manager: CLLocationManager, didRange beacons: [CLBeacon], satisfying beaconConstraint: CLBeaconIdentityConstraint) {
-    // Only readings at the room's required signal count: the corridor and the next room are ignored.
-    let candidates = beacons.filter { $0.rssi != 0 && $0.rssi >= minRssiFor($0.major.intValue) }
-    guard let best = candidates.max(by: { $0.rssi < $1.rssi }) else { return }
-    let room = best.major.intValue
-    let code = best.minor.intValue
-    let rssi = best.rssi
-    let reading: [String: Any] = ["room": room, "code": code, "rssi": rssi, "seenAt": Time.iso()]
-    lastBeacon = reading
-    store.lastBeacon = reading
+    let now = Date()
+    // This ranging's reading per room (the strongest, if a room was heard more than once).
+    var heard: [Int: CLBeacon] = [:]
+    for beacon in beacons where beacon.rssi != 0 {
+      let room = beacon.major.intValue
+      if let seen = heard[room], seen.rssi >= beacon.rssi { continue }
+      heard[room] = beacon
+    }
+    // Each room's median over the last 10 seconds: one strong reading in the corridor never counts.
+    var median: [Int: Int] = [:]
+    for room in Set(rssiWindows.keys).union(heard.keys) {
+      if let value = medianRssi(room: room, now: now, rssi: heard[room]?.rssi) { median[room] = value }
+    }
+    // Only rooms whose median reaches the room's required signal count: the corridor and the next room are ignored.
+    let strong = median.filter { $0.value >= minRssiFor($0.key) }
+    // The room to show and maybe check in to: the best one that counts, else the best one heard (shown, not used),
+    // so a person can read the signal both inside and outside the room.
+    let best = strong.filter { heard[$0.key] != nil }.max { $0.value < $1.value }?.key
+    let loudest = heard.max { (median[$0.key] ?? $0.value.rssi) < (median[$1.key] ?? $1.value.rssi) }?.key
+    guard let room = best ?? loudest, let beacon = heard[room] else { return }
+    let code = beacon.minor.intValue
+    let rssi = median[room] ?? beacon.rssi
+    let samples = rssiWindows[room]?.count ?? 0
+    let counts = best != nil
+    let limit = minRssiFor(room)
+    let reading: [String: Any] = [
+      "room": room, "code": code, "rssi": rssi, "latestRssi": beacon.rssi, "samples": samples,
+      "minRssi": limit, "inRange": counts, "seenAt": Time.iso(),
+    ]
     emit("onBeacon", reading)
-    let key = "\(room):\(code)"
+    let key = "\(room):\(code):\(counts)"
     if key != lastRangeLogKey {
       lastRangeLogKey = key
-      append("RANGE", "Room \(room) · code \(code) · RSSI \(rssi)", [
-        "room": room, "code": code, "rssi": rssi, "visible": beacons.count, "proximity": proximityName(best.proximity),
+      let text: String
+      if counts {
+        text = "Room \(room) · code \(code) · RSSI \(rssi) (median of \(samples))"
+      } else if median[room] == nil {
+        text = "Room \(room) heard · RSSI \(beacon.rssi) (measuring: \(samples) of \(BeaconController.rssiMinSamples) readings)"
+      } else {
+        text = "Room \(room) heard · RSSI \(rssi) (median of \(samples)), room needs \(limit): not counted"
+      }
+      append("RANGE", text, [
+        "room": room, "code": code, "rssi": rssi, "latestRssi": beacon.rssi, "samples": samples, "minRssi": limit,
+        "inRange": counts, "visible": beacons.count, "proximity": proximityName(beacon.proximity),
       ])
     }
+    guard counts else { return }
+    lastBeacon = reading
+    store.lastBeacon = reading
     let trigger = manualPending ? "manual" : (attemptsThisVisit == 0 ? "enter" : "ranging")
     considerCheckin(room: room, code: code, rssi: rssi, trigger: trigger)
   }

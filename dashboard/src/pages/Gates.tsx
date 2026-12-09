@@ -231,8 +231,12 @@ function RangeModal({ gate, open, onClose }: { gate: Gate; open: boolean; onClos
     onError: (err) => toast({ tone: 'error', title: 'Could not save', description: err instanceof Error ? err.message : undefined }),
   });
   const s = gate.signal;
-  // A limit that keeps about 9 in 10 of this week's check-ins, with 5 dB to spare, rounded to 5.
-  const suggested = s && s.count >= 10 ? Math.max(-95, Math.min(-60, Math.floor((s.p10 - 5) / 5) * 5)) : null;
+  // No value is suggested from past check-ins: before a limit was set they include readings from outside the room,
+  // which would pull any suggestion too low. The limit comes from measuring inside and outside with a phone.
+  const limit = minRssi === '' ? null : Number(minRssi);
+  const power = txPower === '' ? null : Number(txPower);
+  const tooStrict = limit !== null && s !== null && s.count >= 5 && limit > s.median;
+  const powerChanging = power !== gate.txPower;
   return (
     <Modal
       open={open}
@@ -259,25 +263,31 @@ function RangeModal({ gate, open, onClose }: { gate: Gate; open: boolean; onClos
             <option value="">Any signal (no limit)</option>
             {RSSI_CHOICES.map((v) => (
               <option key={v} value={v}>
-                {v} dBm{suggested === v ? ' (suggested)' : ''}
+                {v} dBm
               </option>
             ))}
           </Select>
         </Field>
         <div className="rounded-xl bg-page px-3 py-2.5 text-[13px] text-ink-2">
+          <b className="text-ink">Measure, then choose.</b> Phones judge the signal on its median over 10 seconds (app 0.1.5 or newer), so one stray strong reading in the
+          corridor does not count.
+          <ol className="mt-1.5 list-decimal space-y-0.5 pl-5">
+            <li>Open the app’s home screen on a phone at the back bench and wait 10 seconds: note <b className="text-ink">Signal (10 s median)</b>.</li>
+            <li>Do the same just outside the door, and in the next room.</li>
+            <li>Choose a value between the two, a little below the back-bench value: phones differ by up to 10 dB.</li>
+            <li>Check it: <b className="text-ink">Counts for check-in</b> must say Yes on the back bench and No outside.</li>
+          </ol>
           {s ? (
-            <>
-              Accepted check-ins in the last 7 days ({s.count}): typical <b className="text-ink">{s.median} dBm</b>, 9 in 10 at or above <b className="text-ink">{s.p10} dBm</b>, weakest{' '}
-              <b className="text-ink">{s.weakest} dBm</b>.
-            </>
-          ) : (
-            'No check-ins in the last 7 days yet.'
-          )}
-          <span className="mt-1.5 block">
-            To pick the limit: open the app’s Log on a phone at the back bench, then just outside the door. Choose a value between the two. Phones differ by up to 10 dB, so leave
-            room for weaker ones.
-          </span>
+            <span className="mt-1.5 block">
+              Accepted check-ins in the last 7 days ({s.count}): typical {s.median} dBm, weakest {s.weakest} dBm. Before a limit was set these include readings from outside.
+            </span>
+          ) : null}
         </div>
+        {tooStrict ? (
+          <p className="rounded-xl bg-late/10 px-3 py-2.5 text-[13px] text-late-text">
+            {limit} dBm is stronger than most check-ins this week (typical {s!.median} dBm). Phones in the room may be refused: check it on the back bench before relying on it.
+          </p>
+        ) : null}
         <Field label="Beacon power" hint="Lower power shrinks the area where phones hear the beacon at all. Applied when you next press Sync near the beacon.">
           <Select value={txPower} onChange={(e) => setTxPower(e.target.value)}>
             <option value="">Keep the beacon’s current power</option>
@@ -288,6 +298,11 @@ function RangeModal({ gate, open, onClose }: { gate: Gate; open: boolean; onClos
             ))}
           </Select>
         </Field>
+        {powerChanging && limit !== null ? (
+          <p className="rounded-xl bg-late/10 px-3 py-2.5 text-[13px] text-late-text">
+            Changing the power changes every reading. Save, press Sync near the beacon, measure again with the app, then set the limit.
+          </p>
+        ) : null}
       </div>
     </Modal>
   );

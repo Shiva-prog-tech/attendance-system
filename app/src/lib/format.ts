@@ -31,6 +31,14 @@ export function formatAgo(iso: string | null | undefined, now: Date = new Date()
   return `${Math.floor(h / 24)} d ago`;
 }
 
+/** Whether a reading counts for its room, for the home screen. */
+export function rangeLabel(reading: { inRange?: boolean; minRssi?: number }): string | null {
+  if (reading.inRange === undefined) return null;
+  const limit = reading.minRssi === undefined || reading.minRssi <= -100 ? null : `${reading.minRssi} dBm`;
+  if (reading.inRange) return limit ? `Yes (room needs ${limit})` : 'Yes (no limit for this room)';
+  return limit ? `No: room needs ${limit} or stronger` : 'No: still measuring';
+}
+
 /** Rough RSSI bands for testers; the real threshold is tuned per room (test plan #5). */
 export function rssiLabel(rssi: number): string {
   if (rssi >= -60) return 'strong';
@@ -45,6 +53,7 @@ const REASONS: Record<string, string> = {
   invalid_code: 'Wrong or expired code',
   too_late: 'Sent too late (over 10 min without network)',
   weak_signal: 'Signal too weak: go inside the room',
+  update_app: 'Update the app: this version can no longer check in',
   unknown_room: 'Unknown room',
   room_inactive: 'Room is inactive',
   locked: 'Locked: too many wrong codes',

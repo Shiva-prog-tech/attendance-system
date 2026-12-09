@@ -78,16 +78,19 @@ the background), so it knows when silence means the student left
 
 **Arriving, staying, leaving (Android).**
 
-1. Only readings at the room's required signal count (`max(minRssi, roomMinRssi[room])`); the rest are ignored.
-2. *Wait before checking in*: the first check-in of a visit waits until the room has been heard for `dwellSeconds`
-   without a gap over 15 s. A visit that continues a stay (an accepted check-in less than `stayGapSeconds` ago) does
+1. Each room is judged on the **median of its readings over the last 10 seconds** (at least 3; single readings jump by
+   10 dB or more). Only rooms whose median reaches the required signal count (`max(minRssi, roomMinRssi[room])`). The
+   median is what the check-in sends as `rssi`, and what the home screen shows as *Signal (10 s median)*, with
+   *Counts for check-in* (yes, or the limit it misses), also outside the room, so staff can measure a room.
+2. *Wait before checking in*: the first check-in of a visit waits until the room's median has reached the limit for
+   `dwellSeconds` without a gap over 15 s. A visit that continues a stay (an accepted check-in less than `stayGapSeconds` ago) does
    not wait. A manual *Check in now* does not wait.
 3. While in the room it checks in again every `heartbeatSeconds`.
-4. *Leaving*: when the room has not been heard at the required signal for 60 s, or no campus beacon is heard at all
+4. *Leaving*: when the room's median has been below the required signal (or the room unheard) for 60 s, or no campus beacon is heard at all
    (AltBeacon region exit), it posts `POST {apiBaseUrl}/exits` `{ room, observed_at: <last heard> }`, retried after 15,
    30 and 60 s without network. Only for rooms with an accepted check-in in the last 12 hours.
 
-iOS uses the room limits and the interval while the app runs, and posts the exit when iOS reports leaving the region
+iOS uses the same 10-second median, the room limits and the interval while the app runs, and posts the exit when iOS reports leaving the region
 (within its background window). It does not wait before checking in: iOS gives the app about 25 s in the background.
 
 **Signing in registers the phone.** `POST /test-login` sends `device_id` (Android: the app's Android ID, the same after

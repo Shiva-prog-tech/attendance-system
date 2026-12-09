@@ -137,6 +137,7 @@ Where a check-in from the phone could be faked, the server refuses it:
 | Signing in on a phone that is not the student's registered one | HTTP 403 `device_mismatch` (staff approve the new phone) |
 | Signing in on a phone registered to another student | HTTP 403 `device_taken` |
 | An app that sends no phone ID (0.1.3 and older) | HTTP 426 `update_app` |
+| A check-in from an app older than `MIN_APP_VERSION` (0.1.5: single signal readings) | HTTP 426 `update_app`, not counted as a wrong code |
 
 The phone's `user` field is ignored: the student is whoever the sign-in token belongs to.
 
@@ -148,8 +149,19 @@ The token itself is tied to the phone: once staff move the student to another ph
 
 **Range of a gate.** On the Gates page, *Range* sets the weakest signal accepted for that room (dBm; any by default)
 and the beacon's transmit power (applied at the next Sync; lower power = smaller area). Phones receive the limit with
-the sign-in, with every check-in reply and from `GET /policy`, and ignore weaker readings themselves; the server checks
-it again, so changing the app does not help. The dialog shows this week's signals to pick a value.
+the sign-in, with every check-in reply and from `GET /policy`; the server checks it again, so changing the app does not
+help.
+
+A single Bluetooth reading jumps by 10 dB or more, so phones (0.1.5 and newer) judge a room on the **median of the last
+10 seconds** (at least 3 readings) and send that median as `rssi`. One strong reading in the corridor no longer checks a
+student in, and one weak reading inside no longer drops out. Older apps sent single readings and are refused
+(`426 update_app`, `MIN_APP_VERSION`, default 0.1.5).
+
+Pick the limit by measuring, not from past check-ins (before a limit is set they include readings from outside, so the
+dialog suggests no value): the app's home screen shows *Signal (10 s median)* and *Counts for check-in*. Note the median
+on the back bench and just outside the door, choose a value a little below the back-bench one, then check that it says
+Yes inside and No outside. Changing the beacon power changes every reading: Sync first, then measure and set the limit.
+The dialog warns when the limit is stronger than most of this week's check-ins.
 
 **Wait before checking in.** A phone checks in only after hearing a room at the required signal for 30 seconds
 without a break (`DWELL_SECONDS`, Android; iOS has no time to wait in the background). Walking past the door is not
@@ -172,7 +184,7 @@ Every such check-in is visible in the log with its delay, and a day whose arriva
 | Loophole | What closes it now | What still gets through (and what real systems add) |
 |---|---|---|
 | Check in, then leave | Repeated check-ins, exit reports, minimum time in class → *partial* | Leaving with the app killed looks like a dead phone: the day ends at the last check-in, staff can correct it |
-| Walk past the door, sit in the corridor or next room | Weakest signal per room (server-checked), 30 s wait before checking in, lower beacon power | Needs the limit set per room from real readings; phones differ by up to 10 dB |
+| Walk past the door, sit in the corridor or next room | Weakest signal per room on a 10-second median (server-checked), 30 s wait before checking in, lower beacon power | Needs the limit set per room from measured medians; phones differ by up to 10 dB |
 | A friend signs in with your ID and code | One registered phone per student, staff approve a new one | — |
 | One phone for several students | A phone can be registered to one student only | — |
 | One student carries friends' phones | *In the room now* count to compare with a headcount | Only a person can check: universities add a selfie or fingerprint at check-in, or random roll calls |

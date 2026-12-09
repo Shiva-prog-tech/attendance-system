@@ -1,4 +1,5 @@
 import { config } from '../config.js';
+import { olderThan } from '../lib/appVersion.js';
 import { resolveStatus } from '../lib/attendanceStatus.js';
 import { addSighting, closeLatest, plainStays, recordPresence } from '../lib/presence.js';
 import { SLOT_SECONDS, findSlot, slotFor, verifyCode } from '../lib/rotatingCode.js';
@@ -123,6 +124,18 @@ export async function processCheckin(
       osVersion: input.os_version ?? '',
       appVersion: input.app_version ?? '',
       seenAt: now,
+    };
+  }
+
+  // 0. An app too old for the current rules (it judged the signal on single readings)?
+  if (!opts.simulated && input.app_version && olderThan(input.app_version, config.minAppVersion)) {
+    await student.save();
+    const doc = await store(false, 'update_app');
+    announce(doc.id, false, 'update_app');
+    return {
+      httpStatus: 426,
+      message: `Update the IMS Attendance app to version ${config.minAppVersion} or newer: this version (${input.app_version}) can no longer check in.`,
+      data: { accepted: false, reason: 'update_app', checkin_id: doc.id, min_version: config.minAppVersion },
     };
   }
 

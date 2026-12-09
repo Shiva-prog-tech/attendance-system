@@ -121,7 +121,7 @@ const checkinSchema = new Schema({
   observedAt: { type: Date, default: null },
   receivedAt: { type: Date, required: true },
   accepted: { type: Boolean, required: true },
-  reason: { type: String, required: true }, // ok | invalid_code | too_late | weak_signal | unknown_room | room_inactive | locked
+  reason: { type: String, required: true }, // ok | invalid_code | too_late | weak_signal | update_app | unknown_room | room_inactive | locked
   slotOffset: { type: Number, default: null },
   // Sent late by the phone (it had no network when it heard the beacon): seconds between hearing and arriving here.
   delayedSeconds: { type: Number, default: null },

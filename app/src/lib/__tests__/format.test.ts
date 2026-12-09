@@ -1,5 +1,5 @@
 import type { LogEntry } from '../../../modules/ims-beacon/src/ImsBeacon.types';
-import { formatAgo, logToCsv, reasonLabel, rssiLabel } from '../format';
+import { formatAgo, logToCsv, rangeLabel, reasonLabel, rssiLabel } from '../format';
 
 describe('formatAgo', () => {
   const now = new Date('2026-12-05T09:00:00Z');
@@ -21,6 +21,15 @@ describe('labels', () => {
     expect(reasonLabel('invalid_code')).toBe('Wrong or expired code');
     expect(reasonLabel('http_503')).toBe('Server error (HTTP 503)');
     expect(reasonLabel('something_new')).toBe('something_new');
+  });
+
+  it('says whether a reading counts for its room', () => {
+    expect(rangeLabel({})).toBeNull();
+    expect(rangeLabel({ inRange: true, minRssi: -80 })).toBe('Yes (room needs -80 dBm)');
+    expect(rangeLabel({ inRange: true, minRssi: -100 })).toBe('Yes (no limit for this room)');
+    expect(rangeLabel({ inRange: false, minRssi: -75 })).toBe('No: room needs -75 dBm or stronger');
+    expect(rangeLabel({ inRange: false, minRssi: -100 })).toBe('No: still measuring');
+    expect(reasonLabel('update_app')).toMatch(/Update the app/);
   });
 
   it('bands RSSI', () => {

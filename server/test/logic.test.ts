@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
+import { olderThan } from '../src/lib/appVersion.js';
 import { resolveStatus, tally, type Rules } from '../src/lib/attendanceStatus.js';
 import { addSighting, closeLatest, presenceFor, type Stay } from '../src/lib/presence.js';
 import { buildMessage, keyFingerprint, minorForSlot, slotFor, verifyCode } from '../src/lib/rotatingCode.js';
@@ -160,4 +161,14 @@ test('no minimum: presence never makes a day partial', () => {
   const p = presenceFor(stays, day, at(18, 0), { ...rules, minPresencePercent: 0 });
   assert.equal(p.reachable, true);
   assert.equal(p.requiredMinutes, 0);
+});
+
+test('app versions: older than the minimum is refused, equal or newer is not', () => {
+  assert.equal(olderThan('0.1.4', '0.1.5'), true);
+  assert.equal(olderThan('0.1.5', '0.1.5'), false);
+  assert.equal(olderThan('0.1.10', '0.1.5'), false); // numbers, not text
+  assert.equal(olderThan('0.2', '0.1.5'), false);
+  assert.equal(olderThan('1.0.0-beta', '0.1.5'), false);
+  assert.equal(olderThan('0.1.5', '0.1.5.1'), true);
+  assert.equal(olderThan('garbage', '0.1.5'), true);
 });

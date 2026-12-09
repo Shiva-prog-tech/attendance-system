@@ -70,6 +70,14 @@ object BeaconController : MonitorNotifier, RangeNotifier {
   private const val DWELL_BREAK_MS = 15_000L
   /** Not heard at the required signal for this long while still near other beacons: left that room. */
   private const val ROOM_EXIT_MS = 60_000L
+  /**
+   * Signal strength jumps by 10 dB or more from one reading to the next. Every decision (in range, the wait before
+   * checking in, leaving, the signal sent to the server) uses each room's median over this window instead of a single
+   * reading, so one strong reading in the corridor never checks a student in.
+   */
+  private const val RSSI_WINDOW_MS = 10_000L
+  /** ...and only once the window holds this many readings (one scan cycle gives about one a second). */
+  private const val RSSI_MIN_SAMPLES = 3
   /** Leaving is reported only for a room with an accepted check-in this recent. */
   private const val EXIT_MAX_AGE_MS = 12 * 3600_000L
   private val EXIT_RETRY_DELAYS_MS = longArrayOf(15_000L, 30_000L, 60_000L)
@@ -120,6 +128,8 @@ object BeaconController : MonitorNotifier, RangeNotifier {
   private val exitReported = mutableSetOf<Int>()
   /** Rooms for which "waiting before checking in" was already logged in this visit. */
   private val dwellLogged = mutableSetOf<Int>()
+  /** room → recent readings (time, RSSI), oldest first, at most RSSI_WINDOW_MS old. */
+  private val rssiWindows = mutableMapOf<Int, ArrayDeque<Pair<Long, Int>>>()
   /** Unsent check-ins: { body, room, code, rssi, trigger, heardAt, attempts }, oldest first (BeaconStore). */
   private var pending = mutableListOf<JSONObject>()
   private val retryRunnable = Runnable { retryPending() }
@@ -494,6 +504,21 @@ object BeaconController : MonitorNotifier, RangeNotifier {
     lastStrongAt.clear()
     exitReported.clear()
     dwellLogged.clear()
+    rssiWindows.clear()
+  }
+
+  /**
+   * Adds this cycle's reading for a room (null: not heard this cycle), drops readings older than the window, and returns
+   * the median of what is left: the weaker middle one for an even count. Null while the window has too few readings.
+   */
+  private fun medianRssi(room: Int, now: Long, rssi: Int?): Int? {
+    val window = rssiWindows.getOrPut(room) { ArrayDeque() }
+    if (rssi != null) window.addLast(now to rssi)
+    while (window.isNotEmpty() && now - window.first().first > RSSI_WINDOW_MS) window.removeFirst()
+    if (window.isEmpty()) rssiWindows.remove(room)
+    if (window.size < RSSI_MIN_SAMPLES) return null
+    val sorted = window.map { it.second }.sorted()
+    return sorted[(sorted.size - 1) / 2]
   }
 
   // ── Rules from the server ──────────────────────────────────────────────────────────────────
@@ -551,12 +576,19 @@ object BeaconController : MonitorNotifier, RangeNotifier {
 
   override fun didRangeBeaconsInRegion(beacons: Collection<Beacon>, region: Region) {
     val now = System.currentTimeMillis()
-    // Only readings at the room's required signal count: the corridor and the next room are ignored.
-    val passing = beacons.filter {
-      it.rssi != 0 && it.id1.toString().equals(config.uuid, ignoreCase = true) && it.rssi >= minRssiFor(it.id2.toInt())
+    // This cycle's reading per room (the strongest, if a room was heard more than once).
+    val heard = beacons
+      .filter { it.rssi != 0 && it.id1.toString().equals(config.uuid, ignoreCase = true) }
+      .groupBy { it.id2.toInt() }
+      .mapValues { (_, list) -> list.maxByOrNull { it.rssi }!! }
+    // Each room's median over the last 10 seconds (see RSSI_WINDOW_MS); rooms not heard this cycle age out.
+    val median = mutableMapOf<Int, Int>()
+    for (room in rssiWindows.keys + heard.keys) {
+      medianRssi(room, now, heard[room]?.rssi)?.let { median[room] = it }
     }
-    for (b in passing) {
-      val room = b.id2.toInt()
+    // Only rooms whose median reaches the room's required signal count: the corridor and the next room are ignored.
+    val strong = median.filter { (room, rssi) -> rssi >= minRssiFor(room) }
+    for (room in strong.keys) {
       if (now - (lastStrongAt[room] ?: 0L) > DWELL_BREAK_MS) {
         strongSince[room] = now
         dwellLogged.remove(room)
@@ -568,22 +600,33 @@ object BeaconController : MonitorNotifier, RangeNotifier {
     lastStrongAt.forEach { (room, at) ->
       if (now - at > ROOM_EXIT_MS && exitReported.add(room)) reportExit(room, at)
     }
-    val best = passing.maxByOrNull { it.rssi } ?: return
-    val room = best.id2.toInt()
-    val code = best.id3.toInt()
-    val rssi = best.rssi
-    val reading = JSONObject().put("room", room).put("code", code).put("rssi", rssi).put("seenAt", Time.iso())
-    lastBeacon = reading
-    store.lastBeacon = reading
+    // The room to show and maybe check in to: the best one that counts, else the best one heard (shown, not used),
+    // so a person can read the signal both inside and outside the room.
+    val best = strong.keys.filter { it in heard }.maxByOrNull { strong.getValue(it) }
+    val room = best ?: heard.keys.maxByOrNull { median[it] ?: heard.getValue(it).rssi } ?: return
+    val beacon = heard.getValue(room)
+    val code = beacon.id3.toInt()
+    val rssi = median[room] ?: beacon.rssi
+    val samples = rssiWindows[room]?.size ?: 0
+    val counts = best != null
+    val limit = minRssiFor(room)
+    val reading = JSONObject().put("room", room).put("code", code).put("rssi", rssi).put("latestRssi", beacon.rssi)
+      .put("samples", samples).put("minRssi", limit).put("inRange", counts).put("seenAt", Time.iso())
     emit("onBeacon", reading.toMap())
-    val key = "$room:$code"
+    val key = "$room:$code:$counts"
     if (key != lastRangeLogKey) {
       lastRangeLogKey = key
-      append(
-        "RANGE", "Room $room · code $code · RSSI $rssi",
-        JSONObject().put("room", room).put("code", code).put("rssi", rssi).put("visible", beacons.size),
-      )
+      val text = when {
+        counts -> "Room $room · code $code · RSSI $rssi (median of $samples)"
+        median[room] == null -> "Room $room heard · RSSI ${beacon.rssi} (measuring: $samples of $RSSI_MIN_SAMPLES readings)"
+        else -> "Room $room heard · RSSI $rssi (median of $samples), room needs $limit: not counted"
+      }
+      append("RANGE", text, JSONObject().put("room", room).put("code", code).put("rssi", rssi).put("latestRssi", beacon.rssi)
+        .put("samples", samples).put("minRssi", limit).put("inRange", counts).put("visible", beacons.size))
     }
+    if (!counts) return
+    lastBeacon = reading
+    store.lastBeacon = reading
     val trigger = when {
       manualPending -> "manual"
       attemptsThisVisit == 0 -> "enter"

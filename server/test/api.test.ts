@@ -499,6 +499,22 @@ test('signal too weak for the room: refused without counting as a wrong code; ph
   assert.equal((await patch({ minRssi: null, txPower: null })).status, 200);
 });
 
+test('an app older than 0.1.5 (single readings) can no longer check in; 0.1.5 can', async () => {
+  const { token } = await studentToken('IMS5', '555555', 'android-id-meera-new');
+  const send = (version: string) =>
+    post('/api/v1/beacon/checkins', { room: 4660, code: currentCode(), rssi: -60, platform: 'android', app_version: version, heartbeat_s: 300 }, { Authorization: `Bearer ${token}` });
+  const old = await send('0.1.4');
+  assert.equal(old.status, 426);
+  const body = (await old.json()) as { message: string; data: Record<string, any> };
+  assert.equal(body.data.reason, 'update_app');
+  assert.equal(body.data.min_version, '0.1.5');
+  assert.match(body.message, /0\.1\.5/);
+  assert.equal((await Student.findOne({ studentId: 'IMS5' }).lean())!.failCount ?? 0, 0); // not a wrong code
+  const current = await send('0.1.5');
+  assert.equal(current.status, 200);
+  assert.equal(((await current.json()) as { data: { accepted: boolean } }).data.accepted, true);
+});
+
 test('leaving the room: the exit ends the stay at once, and the dashboard shows who is in the room', async () => {
   const cookie = await staffCookie();
   const { token } = await studentToken('IMS4', '444444', 'android-id-friend');
