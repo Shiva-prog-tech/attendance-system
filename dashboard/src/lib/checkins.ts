@@ -12,6 +12,15 @@ export const REASON_LABEL: Record<string, string> = {
   room_inactive: 'Gate switched off',
 };
 
+/** Result column for leaving: what the phone's exit report did (kind 'exit'), or the server's own conclusion (kind 'gone'). */
+export const EXIT_LABEL: Record<string, string> = {
+  left: 'Left',
+  already_left: 'Left (already noted)',
+  back_in_room: 'Left (checked in again since)',
+  not_checked_in: 'Left (not checked in)',
+  no_checkins: 'Gone: check-ins stopped',
+};
+
 /** Sentence for a "check-in refused" pop-up. */
 export const REASON_SENTENCE: Record<string, string> = {
   invalid_code: 'the beacon code did not match',

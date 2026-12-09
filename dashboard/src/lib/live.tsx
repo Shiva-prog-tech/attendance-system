@@ -78,11 +78,15 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       }
     };
     const onExit = (event: ExitEvent) => {
+      void queryClient.invalidateQueries({ queryKey: ['checkins'] });
       void queryClient.invalidateQueries({ queryKey: ['day'] });
       void queryClient.invalidateQueries({ queryKey: ['gates'] });
       void queryClient.invalidateQueries({ queryKey: ['student', event.student.studentId] });
-      if (repeatPopupsOn()) {
-        toast({ tone: 'info', title: `${event.student.name} left`, description: `${event.gate.name} · ${fmtTime(event.leftAt)}` });
+      // Leaving matters like arriving: always a pop-up (not one of the "repeats"). Exits that changed nothing are
+      // listed in the check-in log only.
+      if (event.outcome === 'left' && event.leftAt) {
+        const where = event.gate ? `${event.gate.name} · ` : '';
+        toast({ tone: 'info', title: `${event.student.name} left`, description: `${where}${fmtTime(event.leftAt)}` });
       }
     };
     const handle = (event: LiveEvent) => {

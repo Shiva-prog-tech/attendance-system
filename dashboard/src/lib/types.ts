@@ -286,8 +286,10 @@ export interface CheckinEvent {
   gate: { roomId: number; name: string } | null;
 }
 
-/** GET /v1/admin/checkins: every check-in of a day, newest first. */
+/** GET /v1/admin/checkins: every check-in of a day, newest first, with the leaving. */
 export interface CheckinLogItem {
+  /** checkin: a check-in · exit: the phone said it left · gone: the check-ins stopped, the server counts the student gone */
+  kind: 'checkin' | 'exit' | 'gone';
   id: string;
   at: string;
   observedAt: string | null;
@@ -306,23 +308,30 @@ export interface CheckinLogItem {
   deviceModel: string;
   appVersion: string;
   simulated: boolean;
+  /** exit and gone: where the stay ends. */
+  leftAt: string | null;
 }
 export interface CheckinLog {
   date: string;
+  /** Check-ins only (exits not included). */
   total: number;
   accepted: number;
   refused: number;
+  /** Exit reports plus stays ended because the check-ins stopped. */
+  exits: number;
   hasMore: boolean;
   items: CheckinLogItem[];
 }
-/** A phone reported leaving the room. */
+/** A phone reported leaving the room. Only outcome 'left' ended a stay; the others are listed in the log only. */
 export interface ExitEvent {
   type: 'exit';
+  id: string;
   at: string;
-  leftAt: string;
+  outcome: 'left' | 'already_left' | 'back_in_room' | 'not_checked_in';
+  leftAt: string | null;
   status: Status | null;
   student: { studentId: string; name: string; program: string };
-  gate: { roomId: number; name: string };
+  gate: { roomId: number; name: string } | null;
 }
 export interface ChangeEvent {
   type: 'change';

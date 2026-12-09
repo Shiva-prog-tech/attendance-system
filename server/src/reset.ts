@@ -10,7 +10,7 @@ import mongoose from 'mongoose';
 
 import { config } from './config.js';
 import { generateKey, keyFingerprint } from './lib/rotatingCode.js';
-import { Attendance, Checkin, Gate, Session, Settings, Student } from './models/index.js';
+import { Attendance, Checkin, Exit, Gate, Session, Settings, Student } from './models/index.js';
 
 await mongoose.connect(config.mongoUrl, { serverSelectionTimeoutMS: 5000 });
 const before = {
@@ -20,7 +20,7 @@ const before = {
   gates: await Gate.countDocuments(),
 };
 // Only this POC's own collections are cleared, never the whole database.
-await Promise.all([Student.deleteMany({}), Gate.deleteMany({}), Checkin.deleteMany({}), Attendance.deleteMany({}), Session.deleteMany({}), Settings.deleteMany({})]);
+await Promise.all([Student.deleteMany({}), Gate.deleteMany({}), Checkin.deleteMany({}), Exit.deleteMany({}), Attendance.deleteMany({}), Session.deleteMany({}), Settings.deleteMany({})]);
 await mongoose.connection.syncIndexes();
 
 // A key nobody has seen. Sync on the Gates page hands it to the gate's beacon, sealed.

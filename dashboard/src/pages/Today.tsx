@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
-import { ArrowUpRight, CircleCheck, CircleX, Clock, DoorOpen, Footprints, ListChecks, Play, School, Search, ShieldAlert, Smartphone, Sparkles, TriangleAlert, Users } from 'lucide-react';
+import { ArrowUpRight, CircleCheck, CircleX, Clock, DoorOpen, Footprints, ListChecks, LogOut, Play, School, Search, ShieldAlert, Smartphone, Sparkles, TriangleAlert, Users } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 
@@ -9,7 +9,7 @@ import { MarkMenu } from '../components/marks';
 import { useToast } from '../components/toast';
 import { Avatar, Button, CardHeader, DateStepper, EmptyState, ErrorNote, Menu, MenuItem, PageHeader, Segmented, Spinner, StatusIcon, StatusPill, cx } from '../components/ui';
 import { api } from '../lib/api';
-import { REASON_LABEL, delayText, repeatPopupsOn, setRepeatPopups } from '../lib/checkins';
+import { EXIT_LABEL, REASON_LABEL, delayText, repeatPopupsOn, setRepeatPopups } from '../lib/checkins';
 import { fmtDate, fmtDateLong, fmtHHMM, fmtTime, fmtTimeSec, greeting, pct, plural, relative, todayKey } from '../lib/format';
 import { useNow } from '../lib/hooks';
 import { useLive } from '../lib/live';
@@ -421,9 +421,10 @@ function ArrivalsCard({ day }: { day: DayView }) {
   );
 }
 
-// --- every check-in, repeats and refused ones included ---------------------------------------------
+// --- every check-in, repeats and refused ones included, and every exit ---------------------------
 // "Arriving now" shows each student once (their first check-in of the day). This lists every check-in, so a
-// student who was already marked and walks past again is visible too.
+// student who was already marked and walks past again is visible too, and every leaving: the phone's exit reports
+// (also those that changed nothing) and stays the server ended because the check-ins stopped.
 function CheckinLogCard({ date, isToday }: { date: string; isToday: boolean }) {
   const [limit, setLimit] = useState(50);
   const [popups, setPopups] = useState(repeatPopupsOn);
@@ -443,9 +444,9 @@ function CheckinLogCard({ date, isToday }: { date: string; isToday: boolean }) {
       <CardHeader
         title={<span id="log-title">Check-in log</span>}
         subtitle={
-          log && log.total > 0
-            ? `${plural(log.total, 'check-in')}${log.refused ? ` · ${log.refused} refused` : ''}, repeats included`
-            : 'Every check-in at the gates, repeats and refused ones included'
+          log && log.total + log.exits > 0
+            ? `${plural(log.total, 'check-in')}${log.refused ? ` · ${log.refused} refused` : ''}${log.exits ? ` · ${plural(log.exits, 'exit')}` : ''}, repeats included`
+            : 'Every check-in and exit at the gates, repeats and refused ones included'
         }
         actions={
           isToday ? (
@@ -464,7 +465,7 @@ function CheckinLogCard({ date, isToday }: { date: string; isToday: boolean }) {
         </div>
       ) : log!.items.length === 0 ? (
         <EmptyState icon={ListChecks} title="No check-ins">
-          {isToday ? 'Each time a phone reports a gate beacon, it is listed here within seconds.' : 'Nobody checked in that day.'}
+          {isToday ? 'Each time a phone reports a gate beacon, or leaving the room, it is listed here within seconds.' : 'Nobody checked in that day.'}
         </EmptyState>
       ) : (
         <>
@@ -495,11 +496,27 @@ function CheckinLogCard({ date, isToday }: { date: string; isToday: boolean }) {
                       </td>
                       <td className="px-5 py-2.5 whitespace-nowrap text-ink-2">{c.gate}</td>
                       <td className="px-5 py-2.5 whitespace-nowrap">
-                        <span className="inline-flex items-center gap-1.5 text-ink">
-                          {c.accepted ? <CircleCheck className="size-4 text-present" aria-hidden /> : <CircleX className="size-4 text-absent" aria-hidden />}
-                          {c.accepted ? (c.firstOfDay ? 'Arrived' : 'Again') : (REASON_LABEL[c.reason] ?? c.reason)}
-                        </span>
-                        {late && <span className="ml-2 text-xs text-late-text">{late}</span>}
+                        {c.kind === 'checkin' ? (
+                          <>
+                            <span className="inline-flex items-center gap-1.5 text-ink">
+                              {c.accepted ? <CircleCheck className="size-4 text-present" aria-hidden /> : <CircleX className="size-4 text-absent" aria-hidden />}
+                              {c.accepted ? (c.firstOfDay ? 'Arrived' : 'Again') : (REASON_LABEL[c.reason] ?? c.reason)}
+                            </span>
+                            {late && <span className="ml-2 text-xs text-late-text">{late}</span>}
+                          </>
+                        ) : (
+                          <>
+                            <span className={cx('inline-flex items-center gap-1.5', c.accepted || c.kind === 'gone' ? 'text-ink' : 'text-ink-2')}>
+                              <LogOut className={cx('size-4', c.kind === 'gone' ? 'text-late' : 'text-ink-2')} aria-hidden />
+                              {EXIT_LABEL[c.reason] ?? c.reason}
+                            </span>
+                            {c.observedAt && (
+                              <span className="ml-2 text-xs text-ink-2">
+                                {c.kind === 'gone' ? 'last check-in' : 'last heard'} {fmtTimeSec(c.observedAt)}
+                              </span>
+                            )}
+                          </>
+                        )}
                       </td>
                       <td className="px-5 py-2.5 text-right whitespace-nowrap text-ink-2">{c.rssi != null ? `${c.rssi} dBm` : '–'}</td>
                       <td className="px-5 py-2.5 whitespace-nowrap text-ink-2">{c.simulated ? 'Demo simulator' : [c.deviceModel, c.platform].filter(Boolean).join(' · ') || '–'}</td>

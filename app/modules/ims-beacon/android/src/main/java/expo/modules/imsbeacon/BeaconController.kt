@@ -343,6 +343,10 @@ object BeaconController : MonitorNotifier, RangeNotifier {
     BeaconManager.setDebug(false)
     bm.beaconParsers.clear()
     bm.beaconParsers.add(BeaconParser().setBeaconLayout(IBEACON_LAYOUT))
+    // "Outside" only after a minute without hearing any campus beacon, like leaving one room (ROOM_EXIT_MS). AltBeacon's
+    // default is 10 s: near the room's signal limit a phone misses the beacon that long while sitting still, and each
+    // miss told the server the student had left until the next check-in, up to 5 minutes later.
+    BeaconManager.setRegionExitPeriod(ROOM_EXIT_MS)
     // Scanning never pauses between cycles (between-scan period 0), so AltBeacon starts the Android scan once and keeps
     // it. If Android drops that scan (Bluetooth off and on, a Bluetooth restart, long-scan limits), AltBeacon does not
     // notice and the phone hears nothing until monitoring is restarted. With this, AltBeacon replaces the scan at least

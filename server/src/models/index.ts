@@ -135,6 +135,25 @@ checkinSchema.index({ roomId: 1, receivedAt: -1 });
 export type CheckinDoc = InferSchemaType<typeof checkinSchema>;
 export const Checkin = mongoose.model('Checkin', checkinSchema, 'checkins');
 
+// --- every "I left the room" report the phones send (POST /exits) -------------
+// Kept apart from check-ins so counts, gate health and signal figures stay check-ins only. Listed in the check-in log.
+const exitSchema = new Schema({
+  studentId: { type: String, required: true },
+  roomId: { type: Number, default: null }, // the room of the stay it ended, else the room the phone named
+  observedAt: { type: Date, default: null }, // when the phone last heard the room (its own clock)
+  receivedAt: { type: Date, required: true },
+  // left: ended the stay · already_left: the stay was already ended · back_in_room: a later check-in had already
+  // continued the stay (the exit arrived late) · not_checked_in: no stay that day
+  outcome: { type: String, required: true },
+  leftAt: { type: Date, default: null }, // where the stay ends now (left, already_left)
+  platform: { type: String, default: '' },
+  deviceModel: { type: String, default: '' },
+  appVersion: { type: String, default: '' },
+});
+exitSchema.index({ receivedAt: -1 });
+exitSchema.index({ studentId: 1, receivedAt: -1 });
+export const Exit = mongoose.model('Exit', exitSchema, 'exits');
+
 // --- one row per student per day -------------------------------------------
 const attendanceSchema = new Schema(
   {

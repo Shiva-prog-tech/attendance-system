@@ -6,10 +6,11 @@ import { config } from '../config.js';
 import { constantTimeEquals, generateAccessCode, hashSecret, newToken, tokenHash } from '../lib/auth.js';
 import { HttpError, asyncHandler, parse, readCookie, reply } from '../lib/http.js';
 import { phoneAccess } from '../lib/phoneAccess.js';
+import { plainStays, stayGapMs } from '../lib/presence.js';
 import { VALID_TX_POWER } from '../lib/beaconSync.js';
 import { generateKey, keyFingerprint } from '../lib/rotatingCode.js';
 import { addDays, dateKey, dayBounds, isDateKey, parseHHMM } from '../lib/time.js';
-import { Attendance, Checkin, Gate, Session, Settings, Student } from '../models/index.js';
+import { Attendance, Checkin, Exit, Gate, Session, Settings, Student } from '../models/index.js';
 import { dayView, gateNames, rangeReport, studentProfile, toCsv } from '../services/attendance.js';
 import { confirmSync, gateBeaconView, prepareSync } from '../services/beaconSync.js';
 import { eventsSince, publish, subscribe } from '../services/events.js';
@@ -143,37 +144,50 @@ adminRouter.get(
   asyncHandler(async (req, res) => reply(res, 200, 'ok', await dayView(dayParam(req)))),
 );
 
-// Every check-in of a day, newest first, refused ones included (the Today page's check-in log).
+// Every check-in of a day, newest first, refused ones included (the Today page's check-in log), with the leaving:
+//   kind 'checkin': a check-in (reason ok, or why it was refused)
+//   kind 'exit':    the phone said it left (reason = outcome: left | already_left | back_in_room | not_checked_in)
+//   kind 'gone':    no exit arrived, but the check-ins stopped: the server counts the student gone from the last one
+//                   (phone off, app stopped, no network, or walked out). Worked out from the stays, not stored.
 // ?date=YYYY-MM-DD&limit=50; "Show more" asks again with a bigger limit (at most 500).
 adminRouter.get(
   '/checkins',
   asyncHandler(async (req, res) => {
     const day = dayParam(req);
     const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 50));
+    const now = new Date();
     const { start, end } = dayBounds(day);
     const inDay = { receivedAt: { $gte: start, $lt: end } };
-    const [items, total, accepted, names] = await Promise.all([
+    const [checkins, total, accepted, exits, exitCount, records, names] = await Promise.all([
       Checkin.find(inDay).sort({ receivedAt: -1, _id: -1 }).limit(limit).lean(),
       Checkin.countDocuments(inDay),
       Checkin.countDocuments({ ...inDay, accepted: true }),
+      Exit.find(inDay).sort({ receivedAt: -1, _id: -1 }).limit(limit).lean(),
+      Exit.countDocuments(inDay),
+      Attendance.find({ date: day, 'stays.0': { $exists: true } }, { studentId: 1, stays: 1 }).lean(),
       gateNames(),
     ]);
-    const students = await Student.find({ studentId: { $in: [...new Set(items.map((c) => c.studentId))] } }, { studentId: 1, name: 1 }).lean();
-    const studentName = new Map(students.map((s) => [s.studentId, s.name]));
-    reply(res, 200, 'ok', {
-      date: day,
-      total,
-      accepted,
-      refused: total - accepted,
-      hasMore: total > items.length,
-      items: items.map((c) => ({
+    const gone = records.flatMap((r) =>
+      plainStays(r.stays)
+        .filter((s) => !s.closed && s.heartbeatS > 0 && now.getTime() - s.to.getTime() > stayGapMs(s.heartbeatS))
+        .map((s) => ({ studentId: r.studentId, stay: s, at: new Date(s.to.getTime() + stayGapMs(s.heartbeatS)) })),
+    );
+    const ids = new Set([...checkins, ...exits, ...gone].map((c) => c.studentId));
+    const students = await Student.find({ studentId: { $in: [...ids] } }, { studentId: 1, name: 1, lastDevice: 1 }).lean();
+    const byId = new Map(students.map((s) => [s.studentId, s]));
+    const gateName = (roomId: number | null | undefined) => (roomId == null ? '' : (names.get(roomId) ?? `Room ${roomId}`));
+    const noCheckin = { firstOfDay: false, delayedSeconds: null, rssi: null, trigger: '', simulated: false };
+
+    const rows = [
+      ...checkins.map((c) => ({
+        kind: 'checkin' as const,
         id: String(c._id),
         at: c.receivedAt.toISOString(),
         observedAt: c.observedAt?.toISOString() ?? null,
         studentId: c.studentId,
-        name: studentName.get(c.studentId) ?? c.studentId,
+        name: byId.get(c.studentId)?.name ?? c.studentId,
         roomId: c.roomId,
-        gate: names.get(c.roomId) ?? `Room ${c.roomId}`,
+        gate: gateName(c.roomId),
         accepted: c.accepted,
         reason: c.reason,
         firstOfDay: c.firstOfDay ?? false,
@@ -184,7 +198,54 @@ adminRouter.get(
         deviceModel: c.deviceModel,
         appVersion: c.appVersion,
         simulated: c.simulated,
+        leftAt: null,
       })),
+      ...exits.map((e) => ({
+        ...noCheckin,
+        kind: 'exit' as const,
+        id: String(e._id),
+        at: e.receivedAt.toISOString(),
+        observedAt: e.observedAt?.toISOString() ?? null,
+        studentId: e.studentId,
+        name: byId.get(e.studentId)?.name ?? e.studentId,
+        roomId: e.roomId ?? null,
+        gate: gateName(e.roomId),
+        accepted: e.outcome === 'left',
+        reason: e.outcome,
+        platform: e.platform,
+        deviceModel: e.deviceModel,
+        appVersion: e.appVersion,
+        leftAt: e.leftAt?.toISOString() ?? null,
+      })),
+      ...gone.map(({ studentId, stay, at }) => ({
+        ...noCheckin,
+        kind: 'gone' as const,
+        id: `gone-${studentId}-${stay.from.getTime()}`,
+        at: at.toISOString(),
+        observedAt: stay.to.toISOString(),
+        studentId,
+        name: byId.get(studentId)?.name ?? studentId,
+        roomId: stay.roomId,
+        gate: gateName(stay.roomId),
+        accepted: false,
+        reason: 'no_checkins',
+        platform: byId.get(studentId)?.lastDevice?.platform ?? '',
+        deviceModel: byId.get(studentId)?.lastDevice?.model ?? '',
+        appVersion: byId.get(studentId)?.lastDevice?.appVersion ?? '',
+        leftAt: stay.to.toISOString(),
+      })),
+    ]
+      .sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id))
+      .slice(0, limit);
+
+    reply(res, 200, 'ok', {
+      date: day,
+      total,
+      accepted,
+      refused: total - accepted,
+      exits: exitCount + gone.length,
+      hasMore: total + exitCount + gone.length > rows.length,
+      items: rows,
     });
   }),
 );

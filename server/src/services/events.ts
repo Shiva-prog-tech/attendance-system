@@ -15,14 +15,16 @@ export interface CheckinEvent {
   student: { studentId: string; name: string; program: string } | null;
   gate: { roomId: number; name: string } | null;
 }
-/** A phone reported leaving the room. */
+/** A phone reported leaving the room. Only outcome 'left' ended a stay; the others are listed in the log only. */
 export interface ExitEvent {
   type: 'exit';
+  id: string;
   at: string;
-  leftAt: string;
+  outcome: 'left' | 'already_left' | 'back_in_room' | 'not_checked_in';
+  leftAt: string | null;
   status: string | null;
   student: { studentId: string; name: string; program: string };
-  gate: { roomId: number; name: string };
+  gate: { roomId: number; name: string } | null;
 }
 export interface ChangeEvent {
   type: 'change';

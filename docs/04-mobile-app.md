@@ -87,8 +87,10 @@ the background), so it knows when silence means the student left
    not wait. A manual *Check in now* does not wait.
 3. While in the room it checks in again every `heartbeatSeconds`.
 4. *Leaving*: when the room's median has been below the required signal (or the room unheard) for 60 s, or no campus beacon is heard at all
-   (AltBeacon region exit), it posts `POST {apiBaseUrl}/exits` `{ room, observed_at: <last heard> }`, retried after 15,
-   30 and 60 s without network. Only for rooms with an accepted check-in in the last 12 hours.
+   for 60 s (AltBeacon region exit; 0.1.6 sets `setRegionExitPeriod` to 60 s, AltBeacon's default is 10 s), it posts
+   `POST {apiBaseUrl}/exits` `{ room, observed_at: <last heard> }`, retried after 15, 30 and 60 s without network. Only for
+   rooms with an accepted check-in in the last 12 hours. Before 0.1.6 a phone near the room's signal limit missed the
+   beacon for 10 s while sitting still, reported leaving, and showed as *left* until its next check-in.
 
 iOS uses the same 10-second median, the room limits and the interval while the app runs, and posts the exit when iOS reports leaving the region
 (within its background window). It does not wait before checking in: iOS gives the app about 25 s in the background.

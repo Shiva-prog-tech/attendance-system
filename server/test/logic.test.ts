@@ -143,6 +143,17 @@ test('an exit closes the stay at once; a late exit after coming back is ignored;
   assert.equal(stays[0]!.from.getTime(), at(9, 0).getTime());
 });
 
+test('an exit (no beacon code) never adds more than one check-in interval to a stay', () => {
+  // Last check-in 9:30, heard until 9:33 (next check-in due 9:35): the stay ends at 9:33.
+  const stays = heartbeats(at(9, 0), at(9, 30));
+  assert.equal(closeLatest(stays, at(9, 33), at(9, 34)).closed?.to.getTime(), at(9, 33).getTime());
+  // An exit claiming 9:50 (no check-ins after 9:30): at most 9:35, not twenty more minutes in the room.
+  assert.equal(closeLatest(stays, at(9, 50), at(9, 51)).closed?.to.getTime(), at(9, 35).getTime());
+  // A phone that cannot repeat check-ins counts as in the room until it leaves: its exit only shortens that.
+  const iphone = addSighting([], at(9, 0), 1, 0);
+  assert.equal(closeLatest(iphone, at(9, 50), at(9, 51)).closed?.to.getTime(), at(9, 50).getTime());
+});
+
 test('a phone that cannot repeat check-ins (iPhone in the background) stays in until it reports leaving', () => {
   const stays = addSighting([], at(9, 0), 1, 0);
   assert.equal(presenceFor(stays, day, at(13, 0), rules).inRoom, true);

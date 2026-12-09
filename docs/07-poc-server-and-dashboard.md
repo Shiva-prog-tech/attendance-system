@@ -48,7 +48,7 @@ ticks them off by itself; it disappears after the first real check-in.
 
 | Do this | What you see |
 |---|---|
-| **Today** page | How many students are in, the split into present / late / absent / not arrived yet, and the names of who is missing. *Arriving now* shows each student once (their first check-in); the **Check-in log** below lists every check-in, repeats and refused ones included, live. A pop-up for repeat check-ins can be switched off there |
+| **Today** page | How many students are in, the split into present / late / absent / not arrived yet, and the names of who is missing. *Arriving now* shows each student once (their first check-in); the **Check-in log** below lists every check-in, repeats and refused ones included, and every leaving, live. A pop-up for repeat check-ins can be switched off there |
 | **Simulate arrivals → 10 students walk in** | Every 2.5 s a student "walks through" a gate. A toast pops up, the name appears at the top of *Arriving now*, and the gate card pulses. The simulator computes the real code from the gate's key, and the server checks it exactly as it checks a phone's |
 | **Simulate arrivals → Try a fake (wrong) code** | The check-in is refused and shows as a warning. Five wrong codes lock that student out for 30 minutes |
 | **⋯ on any student** | Mark present, absent or excused by hand. A staff mark always wins over the beacon |
@@ -112,6 +112,12 @@ again every 5 minutes (`HEARTBEAT_SECONDS`, default 300). The server joins these
 - A stay ends when the phone reports leaving (`POST /exits`: no beacon heard any more, or the room heard too weakly
   for a minute), or when no check-in arrives for 2 × 5 min + 1 min = 11 minutes. Then the student left at the last
   check-in. A phone switched off, a stopped app and walking out all look the same: staff can correct the day by hand.
+- An exit carries no beacon code, so it never adds time in the room: the stay ends at the last time the phone heard the
+  room, but at most one check-in interval (5 min) after the last check-in. An iPhone's exit only shortens its stay.
+- The check-in log lists every exit report with what it did: *Left* (ended the stay), *Left (already noted)* (a repeat),
+  *Left (checked in again since)* (arrived after a newer check-in), *Left (not checked in)*. A stay that ended because
+  the check-ins stopped shows as *Gone: check-ins stopped*, at the moment the server stopped counting it (11 minutes
+  after the last check-in): that is the leaving no phone reported. A *left* pop-up shows for every stay an exit ends.
 - A check-in within those 11 minutes after a stay ended continues it, so stepping out briefly or a phone missing the
   beacon for a moment does not split the day.
 - An iPhone cannot repeat check-ins in the background (iOS gives the app about 25 s per wake-up). Its check-ins say
@@ -204,7 +210,7 @@ Every reply is `{ success, message, data }`. Rejected check-ins are HTTP 200 wit
 |---|---|
 | `POST /test-login` | `{ tester_id, access_code, device_id, device_model, platform }` → `{ token, tester: { id, name }, expires_at, policy }`. Token valid 30 days, for this phone only. 10 wrong codes per ID in 15 min → 429; another phone → 403 (`device_mismatch`, `device_taken`); no `device_id` → 426 |
 | `POST /checkins` | `{ room, code, rssi, observed_at, trigger, platform, heartbeat_s, delayed?, … }` → `{ accepted, reason, room, attendance: { date, status, first_seen_at }, delayed_seconds, policy }` |
-| `POST /exits` | `{ room, observed_at }`: the phone left (last heard the beacon at `observed_at`). Ends the current stay → `{ closed, left_at }` |
+| `POST /exits` | `{ room, observed_at }`: the phone left (last heard the beacon at `observed_at`). Ends the current stay → `{ closed, outcome, left_at }`; `outcome`: `left`, `already_left`, `back_in_room` or `not_checked_in`. Every exit is stored and listed in the check-in log |
 | `GET /policy` | `{ heartbeat_seconds, dwell_seconds, stay_gap_seconds, rooms: [{ room, min_rssi }] }`: the rules the phone follows |
 | `GET /checkins/me` | The student's last check-ins |
 
@@ -213,8 +219,8 @@ Every reply is `{ success, message, data }`. Rejected check-ins are HTTP 200 wit
 | Method and path | Purpose |
 |---|---|
 | `GET /day?date=YYYY-MM-DD` | Everyone's status for one day with time in the room (`presence`: minutes, required, in the room now, left at, stays) and flags, totals, arrival bins, gates with health and how many are in the room, phones waiting for approval |
-| `GET /checkins?date=YYYY-MM-DD&limit=50` | Every check-in of the day, newest first, refused ones included: student, gate, result, whether it was the arrival (`firstOfDay`), delay, signal, phone. Counts; `limit` up to 500 |
-| `GET /events` | Server-Sent Events: every check-in (accepted or refused) and every change, as it happens |
+| `GET /checkins?date=YYYY-MM-DD&limit=50` | Every check-in of the day, newest first, refused ones included: student, gate, result, whether it was the arrival (`firstOfDay`), delay, signal, phone. With the leaving: `kind` is `checkin`, `exit` (an exit report; `reason` is its outcome) or `gone` (check-ins stopped, `reason: no_checkins`), with `leftAt`. Counts (`total`, `refused` are check-ins; `exits`); `limit` up to 500 |
+| `GET /events` | Server-Sent Events: every check-in (accepted or refused), every exit report and every change, as it happens |
 | `POST /students`, `GET/PATCH /students/:id`, `POST /students/:id/reset-code` | Students. The access code is returned once. The profile shows the registered phone and a phone waiting for approval |
 | `POST /students/:id/phone/approve`, `POST /students/:id/phone/decline`, `DELETE /students/:id/phone` | Approve the phone that asked (moves it from another student if needed), decline it, or forget the registered phone. Each signs the student out |
 | `PUT /attendance/:id/:date` | Staff mark `{ status: present / absent / excused / null, note }` |
@@ -237,6 +243,7 @@ Every reply is `{ success, message, data }`. Rejected check-ins are HTTP 200 wit
 | `beacon_syncs` | A Sync between prepare and confirm (deleted after 5 minutes) |
 | `server_secrets` | The key beacons trust after their first Sync. `npm run reset` and `npm run seed` keep it: if it is lost, every beacon needs a factory reset (BOOT 10 s) |
 | `checkins` | Every check-in as received, accepted or not, with the reason; whether it was the student's arrival that day; for a late one, how late. Simulated ones are flagged |
+| `exits` | Every exit report as received: student, room, when the phone last heard it, what it did (outcome), where the stay ends now, the phone of the student's last check-in |
 | `attendance` | One per student per day: first and last seen, first gate, count, stays in the room (from, to, room, heartbeat, exit reported), whether the arrival came in late, and any staff mark. Unique on (student, date) |
 | `sessions` | Hashed sign-in tokens for phones (with the registered phone) and staff. MongoDB deletes expired ones by itself |
 | `settings` | The rules in §4 |

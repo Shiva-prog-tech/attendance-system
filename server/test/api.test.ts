@@ -13,7 +13,7 @@ const { createApp } = await import('../src/app.js');
 const { hashSecret } = await import('../src/lib/auth.js');
 const { codeAt, keyFingerprint } = await import('../src/lib/rotatingCode.js');
 const { dateKey } = await import('../src/lib/time.js');
-const { Attendance, BeaconSync, Checkin, Gate, Session, Settings, Student } = await import('../src/models/index.js');
+const { Attendance, BeaconSync, Checkin, Exit, Gate, Session, Settings, Student } = await import('../src/models/index.js');
 const { buildInfo, buildResult, fingerprint8, generateP256PrivateKey, openPackage, p256FromPrivate } = await import('../src/lib/beaconSync.js');
 const { randomBytes } = await import('node:crypto');
 
@@ -23,7 +23,7 @@ let server: ReturnType<ReturnType<typeof createApp>['listen']>;
 
 before(async () => {
   await mongoose.connect(process.env.MONGO_URL_TEST ?? 'mongodb://127.0.0.1:27017/ims_attendance_test', { serverSelectionTimeoutMS: 3000 });
-  await Promise.all([Student.deleteMany({}), Gate.deleteMany({}), Checkin.deleteMany({}), Attendance.deleteMany({}), Session.deleteMany({}), Settings.deleteMany({}), BeaconSync.deleteMany({})]);
+  await Promise.all([Student.deleteMany({}), Gate.deleteMany({}), Checkin.deleteMany({}), Exit.deleteMany({}), Attendance.deleteMany({}), Session.deleteMany({}), Settings.deleteMany({}), BeaconSync.deleteMany({})]);
   await mongoose.connection.syncIndexes();
   // Cut-offs late in the day so the first check-in always counts as on time.
   // No minimum time in the room here (it depends on the time of day the tests run; test/logic.test.ts covers it).
@@ -533,12 +533,56 @@ test('leaving the room: the exit ends the stay at once, and the dashboard shows 
   assert.ok(Math.abs(Date.parse(row.presence.leftAt) - leftAt.getTime()) < 1500);
   assert.equal(row.presence.stays.at(-1).reportedExit, true);
   // A second exit changes nothing; coming back continues the stay.
-  assert.equal(((await (await post('/api/v1/beacon/exits', { room: 4660 }, { Authorization: `Bearer ${token}` })).json()) as { data: any }).data.closed, true);
+  const again = ((await (await post('/api/v1/beacon/exits', { room: 4660 }, { Authorization: `Bearer ${token}` })).json()) as { data: any }).data;
+  assert.equal(again.closed, true);
+  assert.equal(again.outcome, 'already_left');
+  assert.ok(Math.abs(Date.parse(again.left_at) - leftAt.getTime()) < 1500); // not moved by the repeat
   assert.equal((await checkin(token, currentCode())).status, 200);
   row = (await day()).rows.find((r: any) => r.studentId === 'IMS4');
   assert.equal(row.presence.inRoom, true);
   assert.equal(row.presence.stays.length, 1);
   assert.equal((await post('/api/v1/beacon/exits', {})).status, 401);
+
+  // The check-in log lists every exit report next to the check-ins, also the one that changed nothing.
+  const log = ((await (await fetch(`${base}/api/v1/admin/checkins`, { headers: { cookie } })).json()) as { data: any }).data;
+  const mine = log.items.filter((i: any) => i.studentId === 'IMS4');
+  assert.deepEqual(
+    mine.slice(0, 4).map((i: any) => `${i.kind}:${i.reason}`), // newest first; earlier tests checked IMS4 in too
+    ['checkin:ok', 'exit:already_left', 'exit:left', 'checkin:ok'],
+  );
+  const left = mine.find((i: any) => i.reason === 'left');
+  assert.equal(left.gate, 'Main Gate');
+  assert.equal(left.accepted, true);
+  assert.equal(left.platform, 'android'); // the phone of the student's last check-in
+  assert.ok(Math.abs(Date.parse(left.observedAt) - leftAt.getTime()) < 1500);
+  assert.ok(log.exits >= 2);
+  assert.equal(log.items.filter((i: any) => i.kind !== 'checkin').length, log.exits); // all fit on the first page here
+});
+
+test('check-ins that stop without an exit are listed as gone once the server stops counting the stay', async () => {
+  const cookie = await staffCookie();
+  const today = dateKey(new Date());
+  const from = new Date(Date.now() - 40 * 60_000);
+  const to = new Date(Date.now() - 20 * 60_000); // last check-in 20 min ago; gone after 2 x 5 min + 1 min
+  await Student.create({ studentId: 'IMS9', name: 'Kabir Shah', program: 'CAT', accessCodeHash: await hashSecret('999999'), enrolledOn: today });
+  await Attendance.create({ studentId: 'IMS9', date: today, firstSeenAt: from, lastSeenAt: to, checkinCount: 5, stays: [{ from, to, roomId: 4660, heartbeatS: 300, closed: false }] });
+  try {
+    const log = ((await (await fetch(`${base}/api/v1/admin/checkins`, { headers: { cookie } })).json()) as { data: any }).data;
+    const gone = log.items.find((i: any) => i.studentId === 'IMS9');
+    assert.equal(gone.kind, 'gone');
+    assert.equal(gone.reason, 'no_checkins');
+    assert.equal(Date.parse(gone.leftAt), to.getTime());
+    assert.equal(Date.parse(gone.at), to.getTime() + 11 * 60_000);
+    assert.equal(gone.gate, 'Main Gate');
+    // An exit that arrives now cannot stretch the stay to now: one check-in interval at most.
+    const { token } = await studentToken('IMS9', '999999');
+    const exit = ((await (await post('/api/v1/beacon/exits', { room: 4660, observed_at: new Date().toISOString() }, { Authorization: `Bearer ${token}` })).json()) as { data: any }).data;
+    assert.equal(exit.outcome, 'left');
+    assert.equal(Date.parse(exit.left_at), to.getTime() + 300_000);
+  } finally {
+    await Attendance.deleteOne({ studentId: 'IMS9', date: today });
+    await Student.deleteOne({ studentId: 'IMS9' });
+  }
 });
 
 // Last: it blocks staff sign-in on this test server.

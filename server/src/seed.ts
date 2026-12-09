@@ -8,7 +8,7 @@ import { config } from './config.js';
 import { generateAccessCode, hashSecret } from './lib/auth.js';
 import { generateKey, keyFingerprint } from './lib/rotatingCode.js';
 import { addDays, dateKey, instantAt, minutesOfDay, parseHHMM, weekdayOfKey } from './lib/time.js';
-import { Attendance, Checkin, Gate, Session, Settings, Student } from './models/index.js';
+import { Attendance, Checkin, Exit, Gate, Session, Settings, Student } from './models/index.js';
 
 // Small deterministic PRNG so every seed looks the same.
 function mulberry32(seed: number) {
@@ -43,7 +43,7 @@ const HISTORY_DAYS = 21;
 await mongoose.connect(config.mongoUrl, { serverSelectionTimeoutMS: 5000 });
 console.log(`Seeding ${config.mongoUrl} (POC database only)`);
 // Only this POC's own collections are cleared, never the whole database.
-await Promise.all([Student.deleteMany({}), Gate.deleteMany({}), Checkin.deleteMany({}), Attendance.deleteMany({}), Session.deleteMany({}), Settings.deleteMany({})]);
+await Promise.all([Student.deleteMany({}), Gate.deleteMany({}), Checkin.deleteMany({}), Exit.deleteMany({}), Attendance.deleteMany({}), Session.deleteMany({}), Settings.deleteMany({})]);
 await mongoose.connection.syncIndexes();
 
 const settings = await Settings.create({ _id: 'rules', schoolName: 'IMS Learning Centre · Andheri', onTimeUntil: '09:15', absentAfter: '11:00' });

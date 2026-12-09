@@ -57,12 +57,17 @@ export function addSighting(stays: readonly Stay[], seenAt: Date, roomId: number
 /**
  * The phone left: it last heard the beacon at `lastHeard`. Ends the latest stay there. Ignored when there is no stay or
  * a later check-in already continued it (an exit that arrived late).
+ *
+ * An exit carries no beacon code, so it may not add time in the room: the end moves past the last check-in by at most
+ * one interval between check-ins (heard after it, but the next check-in was not due yet). A phone that cannot repeat
+ * check-ins (heartbeatS 0) already counts as in the room until it leaves, so its exit only shortens the stay.
  */
 export function closeLatest(stays: readonly Stay[], lastHeard: Date, now: Date): { stays: Stay[]; closed: Stay | null } {
   const list = stays.map((s) => ({ ...s }));
   const latest = list.at(-1);
   if (!latest || lastHeard.getTime() < latest.to.getTime() - 1000) return { stays: list, closed: null };
-  const at = Math.min(lastHeard.getTime(), now.getTime());
+  const cap = latest.heartbeatS > 0 ? latest.to.getTime() + latest.heartbeatS * 1000 : now.getTime();
+  const at = Math.min(lastHeard.getTime(), now.getTime(), cap);
   latest.to = new Date(Math.max(latest.to.getTime(), at));
   latest.closed = true;
   return { stays: list, closed: latest };

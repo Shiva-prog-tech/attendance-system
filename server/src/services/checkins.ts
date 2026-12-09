@@ -1,10 +1,10 @@
 import { config } from '../config.js';
 import { olderThan } from '../lib/appVersion.js';
 import { resolveStatus } from '../lib/attendanceStatus.js';
-import { addSighting, closeLatest, plainStays, recordPresence } from '../lib/presence.js';
+import { addSighting, closeLatest, plainStays, recordPresence, type Stay } from '../lib/presence.js';
 import { SLOT_SECONDS, findSlot, slotFor, verifyCode } from '../lib/rotatingCode.js';
 import { dateKey, formatHHMM, minutesOfDay } from '../lib/time.js';
-import { Attendance, Checkin, Gate, Student } from '../models/index.js';
+import { Attendance, Checkin, Exit, Gate, Student } from '../models/index.js';
 import { publish } from './events.js';
 import { replyPolicy } from './policy.js';
 import { getRules } from './settings.js';
@@ -283,33 +283,70 @@ export interface ExitInput {
   observed_at?: string | null;
 }
 
+export type ExitOutcome = 'left' | 'already_left' | 'back_in_room' | 'not_checked_in';
+
 export async function processExit(studentId: string, input: ExitInput, now = new Date()): Promise<CheckinOutcome> {
   const parsed = input.observed_at ? new Date(input.observed_at) : null;
-  const lastHeard = parsed && !Number.isNaN(parsed.getTime()) && parsed.getTime() <= now.getTime() + 60_000 ? parsed : now;
+  const observedAt = parsed && !Number.isNaN(parsed.getTime()) ? parsed : null;
+  const lastHeard = observedAt && observedAt.getTime() <= now.getTime() + 60_000 ? observedAt : now;
   const day = dateKey(lastHeard);
   const record = await Attendance.findOne({ studentId, date: day });
-  if (!record || !Array.isArray(record.stays) || record.stays.length === 0) {
-    return { httpStatus: 200, message: 'Not checked in today', data: { closed: false } };
+  const current = record && Array.isArray(record.stays) ? plainStays(record.stays) : [];
+  const latest = current.at(-1);
+
+  let outcome: ExitOutcome;
+  let ended: Stay | null = null;
+  if (!record || !latest) {
+    outcome = 'not_checked_in';
+  } else if (latest.closed) {
+    outcome = 'already_left'; // the same exit sent again (a retry), or an older one arriving late
+    ended = latest;
+  } else {
+    const { stays, closed } = closeLatest(current, lastHeard, now);
+    if (closed) {
+      record.set('stays', stays);
+      await record.save();
+      outcome = 'left';
+      ended = closed;
+    } else {
+      outcome = 'back_in_room';
+    }
   }
-  const { stays, closed } = closeLatest(plainStays(record.stays), lastHeard, now);
-  if (!closed) return { httpStatus: 200, message: 'Already back in the room', data: { closed: false } };
-  record.set('stays', stays);
-  await record.save();
-  const rules = await getRules();
-  const { status } = resolveStatus(record, day, now, rules, recordPresence({ stays: plainStays(record.stays) }, day, now, rules));
-  const student = await Student.findOne({ studentId }, { name: 1, program: 1 }).lean();
-  const gate = await Gate.findOne({ roomId: closed.roomId }, { roomId: 1, name: 1 }).lean();
+
+  // Every exit report is kept and listed in the check-in log, also those that changed nothing: staff can see the
+  // phone did tell the server.
+  const student = await Student.findOne({ studentId }, { name: 1, program: 1, lastDevice: 1 }).lean();
+  const roomId = ended?.roomId ?? input.room ?? null;
+  const doc = await Exit.create({
+    studentId,
+    roomId,
+    observedAt,
+    receivedAt: now,
+    outcome,
+    leftAt: ended?.to ?? null,
+    platform: student?.lastDevice?.platform ?? '',
+    deviceModel: student?.lastDevice?.model ?? '',
+    appVersion: student?.lastDevice?.appVersion ?? '',
+  });
+  let status: string | null = null;
+  if (record && ended) {
+    const rules = await getRules();
+    status = resolveStatus(record, day, now, rules, recordPresence({ stays: plainStays(record.stays) }, day, now, rules)).status;
+  }
+  const gate = roomId == null ? null : await Gate.findOne({ roomId }, { roomId: 1, name: 1 }).lean();
   publish({
     type: 'exit',
+    id: doc.id,
     at: now.toISOString(),
-    leftAt: closed.to.toISOString(),
+    outcome,
+    leftAt: ended?.to.toISOString() ?? null,
     status,
     student: { studentId, name: student?.name ?? studentId, program: student?.program ?? '' },
-    gate: { roomId: closed.roomId, name: gate?.name ?? `Room ${closed.roomId}` },
+    gate: roomId == null ? null : { roomId, name: gate?.name ?? `Room ${roomId}` },
   });
-  return {
-    httpStatus: 200,
-    message: `Left at ${timeText(closed.to)}`,
-    data: { closed: true, left_at: closed.to.toISOString(), attendance: { date: day, status } },
-  };
+
+  const data = { closed: ended !== null, outcome, left_at: ended?.to.toISOString() ?? null, ...(status ? { attendance: { date: day, status } } : {}) };
+  const message =
+    outcome === 'not_checked_in' ? 'Not checked in today' : outcome === 'back_in_room' ? 'Already back in the room' : `Left at ${timeText(ended!.to)}`;
+  return { httpStatus: 200, message, data };
 }
